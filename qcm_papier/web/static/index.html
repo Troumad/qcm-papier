@@ -156,7 +156,7 @@
       <button id="btn-add-copies">Charger des copies…</button>
       <button id="btn-run">Lancer la correction</button>
       <button id="btn-students">Table étudiants (Scodoc)…</button>
-      <button id="btn-export">Exporter les notes Scodoc…</button>
+      <button id="btn-export">Exporter les résultats…</button>
       <button id="btn-mail">Envoyer les copies par mail…</button>
       <button id="btn-remove">Supprimer…</button>
       <button id="btn-save-state">Sauvegarder…</button>
@@ -309,15 +309,34 @@
 
 <!-- Export Scodoc -->
 <dialog id="dlg-export">
-  <h2>Exportation des notes Scodoc</h2>
-  <p>Les fichiers de notes Scodoc peuvent être téléchargés depuis la page de saisie des notes pour l'évaluation :</p>
-  <img class="scodoc" data-src="Scodoc_eval_get1.png" alt="Page de saisie des notes dans Scodoc">
-  <img class="scodoc" data-src="Scodoc_eval_get2.png" alt="Téléchargement de la feuille de notes">
-  <p>Charger le fichier tableur obtenu, puis cliquer sur « Exporter ».</p>
+  <h2>Exportation des résultats</h2>
+  <fieldset class="export-choice">
+    <legend>Exporter vers</legend>
+    <label class="check"><input type="radio" name="export-target" value="excel" checked>
+      Fichier Excel des résultats (par défaut)</label>
+    <label class="check"><input type="radio" name="export-target" value="scodoc">
+      Feuille de notes ScoDoc</label>
+  </fieldset>
+  <div id="export-excel">
+    <p>Un classeur avec trois feuilles :</p>
+    <ul>
+      <li><strong>Notes</strong> : n° étudiant, nom, prénom, note et remarque (copie non lue, n° illisible, doublon…) ;</li>
+      <li><strong>Réponses</strong> : la variante et, pour chaque question, les lettres cochées sur la copie
+        (« A », « AC », « vide », « A → C » avec la seconde chance), en vert si juste, jaune si en partie,
+        rouge si faux ;</li>
+      <li><strong>Corrigé</strong> : les bonnes lettres de chaque variante.</li>
+    </ul>
+  </div>
+  <div id="export-scodoc" hidden>
+    <p>Les fichiers de notes Scodoc peuvent être téléchargés depuis la page de saisie des notes pour l'évaluation :</p>
+    <img class="scodoc" data-src="Scodoc_eval_get1.png" alt="Page de saisie des notes dans Scodoc">
+    <img class="scodoc" data-src="Scodoc_eval_get2.png" alt="Téléchargement de la feuille de notes">
+    <p>Charger le fichier tableur obtenu, puis cliquer sur « Exporter ».</p>
+    <input id="input-export" type="file" accept=".xlsx,.xls">
+    <p>Le fichier exporté peut ensuite être chargé dans Scodoc dans l'encadré suivant :</p>
+    <img class="scodoc" data-src="Scodoc_eval_send.png" alt="Envoi du fichier de notes dans Scodoc">
+  </div>
   <label class="check"><input type="checkbox" id="export-min0"> Monter les notes négatives à 0</label>
-  <input id="input-export" type="file" accept=".xlsx,.xls">
-  <p>Le fichier exporté peut ensuite être chargé dans Scodoc dans l'encadré suivant :</p>
-  <img class="scodoc" data-src="Scodoc_eval_send.png" alt="Envoi du fichier de notes dans Scodoc">
   <p id="export-summary" class="status"></p>
   <label id="export-review-label" class="check" hidden>
     <input type="checkbox" id="export-reviewed"> J'ai vérifié les anomalies et souhaite exporter les notes disponibles.

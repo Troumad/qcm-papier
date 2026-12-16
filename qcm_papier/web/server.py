@@ -536,6 +536,12 @@ def create_app(session: Session | None = None) -> FastAPI:
         media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         return _attachment(data, "notes_scodoc.xlsx", media, {"X-Notes-Count": str(count)})
 
+    @app.get("/api/results/export")
+    def results_export(min0: bool = False) -> Response:
+        name, data = s().export_results(min0)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return _attachment(data, name, media)
+
     @app.get("/api/state/save")
     def state_save() -> Response:
         with s().lock:

@@ -316,16 +316,28 @@
       `${recap.failed} échec(s), ${recap.unknown} étudiant(s) non identifié(s), ` +
       `${recap.incomplete} page(s) incomplète(s), ${recap.negative} note(s) négative(s), ` +
       `${recap.duplicates} numéro(s) étudiant en doublon. ` +
-      "Seules les notes correspondant à une ligne du tableur seront exportées ; pour un doublon, la première note est conservée.";
+      (exportTarget() === "scodoc"
+        ? "Seules les notes correspondant à une ligne du tableur seront exportées ; pour un doublon, la première note est conservée."
+        : "Toutes les copies sont exportées ; les anomalies sont signalées dans la colonne Remarque.");
     $("#export-review-label").hidden = !(recap.review || recap.duplicates);
     return Boolean(recap.review || recap.duplicates);
   }
+  const exportTarget = () => document.querySelector('input[name="export-target"]:checked').value;
+  document.querySelectorAll('input[name="export-target"]').forEach((radio) => radio.addEventListener("change", () => {
+    const scodocTarget = exportTarget() === "scodoc";
+    $("#export-scodoc").hidden = !scodocTarget;
+    $("#export-excel").hidden = scodocTarget;
+    if (scodocTarget) loadScodocImages($("#dlg-export"));
+    $("#export-status").textContent = "";
+    exportSummary();
+  }));
+
   $("#btn-export").addEventListener("click", () => guard(async () => {
     await refresh();
-    if (!state.notes || state.job.running) {
-      toast("Aucune note disponible, ou correction encore en cours.", true); return;
+    if (!state.results.length || state.job.running) {
+      toast("Aucune copie corrigée, ou correction encore en cours.", true); return;
     }
-    loadScodocImages($("#dlg-export"));
+    if (exportTarget() === "scodoc") loadScodocImages($("#dlg-export"));
     $("#export-status").textContent = "";
     $("#export-reviewed").checked = false;
     reviewedResults = JSON.stringify(state.results);
@@ -345,6 +357,20 @@
     }
     if (exportSummary() && !$("#export-reviewed").checked) {
       status.textContent = "Vérifiez les anomalies puis cochez la confirmation."; return;
+    }
+    if (exportTarget() === "excel") {
+      const min0 = $("#export-min0").checked;
+      const response = await fetch(`/api/results/export?min0=${min0}`);
+      if (!response.ok) throw new Error((await response.json()).detail);
+      if (!(await window.QCMSave.deliver(response, "resultats.xlsx"))) return;
+      status.className = "status ok";
+      status.textContent = `${state.results.length} copie(s) exportée(s) dans le fichier Excel des résultats.`;
+      return;
+    }
+    if (!state.notes) {
+      status.className = "status error";
+      status.textContent = "Aucune note rattachée à un étudiant : chargez d'abord la liste ScoDoc.";
+      return;
     }
     const file = $("#input-export").files[0];
     if (!file) {

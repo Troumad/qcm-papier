@@ -30,6 +30,7 @@ from .. import (
     manual_grading,
     pdf_preview,
     pdf_writer,
+    results_export,
     scanner,
     scodoc,
     scodoc_api,
@@ -578,6 +579,17 @@ class Session:
         count = scodoc.export_scodoc_notes(path_in, path_out, self.notes, min0=min0)
         with open(path_out, "rb") as f:
             return count, f.read()
+
+    def export_results(self, min0: bool) -> tuple[str, bytes]:
+        """Classeur Excel des résultats (notes, réponses question par question, corrigé)."""
+        with self.lock:
+            if not self.pages:
+                raise ValueError("Aucune copie corrigée à exporter : corrigez d'abord.")
+            data = results_export.export_results(self.project, [m.page for m in self.pages], min0=min0)
+            stem = os.path.splitext(os.path.basename(self.project_path or ""))[0] or getattr(
+                self.project.settings, "evaluation_short", ""
+            )
+        return f"resultats_{_safe_name(stem)}.xlsx" if stem else "resultats.xlsx", data
 
     # ------------------------------------------------------------------
     # Visionneuse : n° étudiant, alignement manuel, images

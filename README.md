@@ -310,6 +310,9 @@ Options utiles :
 - `--render dossier/` — produit des images PNG des copies corrigées (overlay
   vert/rouge).
 - `--scodoc-input feuille.xlsx` — remplit une feuille Scodoc avec les notes.
+- `--output resultats.xlsx` (sans `--scodoc-input`) — classeur Excel des
+  résultats : notes, réponses question par question et corrigé (voir
+  *Export des résultats*). Une autre extension donne un CSV des notes.
 
 ### Interface graphique
 
@@ -481,9 +484,32 @@ du dépôt Git et à supprimer après usage.
 L'identifiant lu sur la copie est `p` + le NIP Scodoc sans son premier chiffre
 (ex. NIP `12504873` → `p2504873`).
 
+#### Export des résultats (interface web)
+
+Onglet **Correction** → bouton **Exporter les résultats…**, puis choisissez la
+destination :
+
+- **Fichier Excel des résultats** (par défaut), sans fichier ScoDoc :
+  - feuille **Notes** : n° étudiant, nom, prénom, note et remarque (copie non
+    lue, n° étudiant non trouvé, copie incomplète, doublon) ;
+  - feuille **Réponses** : n° étudiant, nom, prénom, variante, une colonne par
+    question (Q1, Q2… dans l'ordre du sujet, intitulé en commentaire de
+    l'en-tête) et la note. Chaque cellule donne les lettres cochées telles
+    qu'imprimées sur la copie : `A`, `AC` pour plusieurs cases, `vide` sans
+    réponse, `B → A` quand la seconde chance est utilisée, ou les points d'une
+    réponse libre (`à noter` s'ils ne sont pas saisis). Vert : juste ; jaune :
+    en partie juste ; rouge : faux ; gris : vide ;
+  - feuille **Corrigé** : les bonnes lettres de chaque variante.
+- **Feuille de notes ScoDoc** : la feuille téléchargée depuis ScoDoc, remplie
+  avec les notes (voir ci-dessous).
+
+L'option « Monter les notes négatives à 0 » vaut pour les deux. Les copies
+sont rattachées aux noms après la levée d'anonymat (table ou API ScoDoc).
+
 #### Export des notes Scodoc
 
-Onglet **Correction** → bouton **Exporter les notes Scodoc…**
+Onglet **Correction** → bouton **Exporter les notes Scodoc…** (GTK) ou
+**Exporter les résultats…** → **Feuille de notes ScoDoc** (web)
 
 - Choisissez le fichier tableur Scodoc (entrée) et le fichier de sortie.
 - Option « Monter les notes négatives à 0 » : les notes négatives sont
