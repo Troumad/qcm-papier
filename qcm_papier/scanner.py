@@ -1329,7 +1329,9 @@ def auto_marks(page: ScannedPage, matrix_inv: Matrix, clair: float = CLAIR) -> N
             and mark.get("c") is not None
             and mark.get("r") is not None
         ):
-            mark["checked"] = read_mark(pimg, matrix_inv, mark["x"], mark["y"], mark["r"], clair)
+            mark["auto"] = read_mark(pimg, matrix_inv, mark["x"], mark["y"], mark["r"], clair)
+            # Une case forcée par le correcteur garde son état à la relecture (autre seuil de gris).
+            mark["checked"] = mark["forced"] if "forced" in mark else mark["auto"]
 
 
 def show_marks(page: ScannedPage, project: Project) -> None:
@@ -1470,6 +1472,100 @@ def _mark_color(mark: dict) -> str:
     return "yellow"
 
 
+# ---------------------------------------------------------------------------
+# Cases forcées par le correcteur (clic sur la copie)
+# ---------------------------------------------------------------------------
+
+FORCED_COLOR = (190, 0, 190)
+
+
+def is_box(mark: dict) -> bool:
+    """Case à cocher (par opposition au cadre d'une réponse libre)."""
+    return all(mark.get(k) is not None for k in ("e", "q", "c", "r"))
+
+
+def toggle_mark(mark: dict) -> bool:
+    """Coche ou décoche une case à la place de la détection ; renvoie le nouvel état.
+
+    ``auto`` garde la lecture du scan, ``forced`` le choix du correcteur. Revenir à
+    l'état détecté efface le forçage : la case redevient automatique.
+    """
+    if not is_box(mark):
+        raise ValueError("Ce n'est pas une case à cocher.")
+    mark.setdefault("auto", bool(mark.get("checked")))
+    checked = not bool(mark.get("checked"))
+    mark["checked"] = checked
+    if checked == bool(mark["auto"]):
+        mark.pop("forced", None)
+    else:
+        mark["forced"] = checked
+    return checked
+
+
+def reset_forced_marks(page: ScannedPage) -> int:
+    """Rend toutes les cases de la page à la détection automatique ; renvoie leur nombre."""
+    count = 0
+    for mark in page.marks:
+        if "forced" in mark:
+            mark["checked"] = bool(mark.get("auto", not mark["forced"]))
+            del mark["forced"]
+            count += 1
+    return count
+
+
+def upright_point(page: ScannedPage, x: float, y: float) -> tuple[float, float]:
+    """Position (pixels de l'image brute) ramenée dans l'image redressée de ``render_marked_page``."""
+    w, h = page.img.img.size
+    quarter = upright_quarter_turn(page)
+    if quarter == 1:  # ROTATE_90 : quart de tour anti-horaire
+        return y, w - x
+    if quarter == 2:
+        return w - x, h - y
+    if quarter == 3:  # ROTATE_270
+        return h - y, x
+    return x, y
+
+
+def box_positions(page: ScannedPage) -> list[dict]:
+    """Cases de la page en pixels de l'image corrigée (redressée, pleine taille), pour le clic."""
+    m = page.matrix_inv
+    if m is None or page.img is None:
+        return []
+    boxes = []
+    for mark in page.marks:
+        if not is_box(mark):
+            continue
+        cx, cy = upright_point(page, *m.apply(mark["x"], mark["y"]))
+        boxes.append(
+            {
+                "e": mark["e"],
+                "q": mark["q"],
+                "c": mark["c"],
+                "joker": bool(mark.get("j")),
+                "x": cx,
+                "y": cy,
+                "r": max(abs(m.a * mark["r"] + m.b * mark["r"]), 1.0),
+                "checked": bool(mark.get("checked")),
+                "forced": mark.get("forced"),
+            }
+        )
+    return boxes
+
+
+def _draw_forced(draw, mark: dict, bbox: list[float], canvas_r: int) -> None:
+    """Croix violette : coche ajoutée par le correcteur ; cercle barré : coche retirée."""
+    color = FORCED_COLOR + (255,)
+    width = max(2, canvas_r // 4)
+    x0, y0, x1, y1 = bbox
+    if mark["forced"]:
+        draw.line([(x0, y0), (x1, y1)], fill=color, width=width)
+        draw.line([(x0, y1), (x1, y0)], fill=color, width=width)
+    else:
+        pad = canvas_r * 0.35
+        draw.ellipse([x0 - pad, y0 - pad, x1 + pad, y1 + pad], outline=color, width=width)
+        draw.line([(x0 - pad / 2, y1 + pad / 2), (x1 + pad / 2, y0 - pad / 2)], fill=color, width=width)
+
+
 def upright_quarter_turn(page: ScannedPage) -> int:
     """Quart(s) de tour à appliquer à l'image pour la redresser (0, 1, 2 ou 3).
 
@@ -1552,6 +1648,8 @@ def render_marked_page(page: ScannedPage, max_width: int = 0):
             canvas_r = max(canvas_r, 1)
             bbox = [cx - canvas_r, cy - canvas_r, cx + canvas_r, cy + canvas_r]
             draw.ellipse(bbox, outline=outline, fill=fill, width=2)
+            if "forced" in mark:
+                _draw_forced(draw, mark, bbox, canvas_r)
         else:
             w = mark.get("w")
             h = mark.get("h")
@@ -1691,6 +1789,8 @@ def _page_to_state(page: ScannedPage) -> dict:
                 "w",
                 "h",
                 "checked",
+                "auto",
+                "forced",
                 "correct",
                 "neutral",
                 "penalty",

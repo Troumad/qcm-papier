@@ -285,6 +285,8 @@ img.scodoc { display: block; max-width: 100%; margin: 8px auto; }
 .stage img { display: block; }
 .stage canvas { position: absolute; inset: 0; }
 .stage.aligning canvas { cursor: crosshair; }
+.stage.boxes canvas.over-box { cursor: pointer; }
+#v-boxes[aria-pressed="true"] { background: var(--encre); color: #fff; border-color: var(--encre); }
 .viewer-side { display: flex; flex-direction: column; gap: 8px; }
 /* Aperçu du sujet : une seule colonne, la page centrée sur le fond de scène. */
 .viewer.pdf[open] { grid-template-columns: 1fr; }

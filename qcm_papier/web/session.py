@@ -353,6 +353,7 @@ class Session:
             "failed": reason is not None,
             "aligned": page.matrix_inv is not None,
             "identified": bool(page.student_eid),
+            "forced": sum(1 for m in page.marks if "forced" in m),
         }
 
     def results(self) -> list[dict[str, Any]]:
@@ -618,6 +619,50 @@ class Session:
             if not scanner.correct_with_variant(page, self.project, vid, clair=self.clair):
                 raise ValueError("Correction impossible : page non alignée.")
             self.notes = self._collect_notes()
+
+    # ------------------------------------------------------------------
+    # Cases corrigées à la souris : le choix du correcteur remplace la détection
+    # ------------------------------------------------------------------
+    def _rescore(self, page: scanner.ScannedPage) -> None:
+        score = score_page(self.project, page.marks, variant_id=page.variant_id, student_id=page.student_id)
+        page.value, page.total, page.complete = score.value, score.total, score.complete
+        self.notes = self._collect_notes()
+
+    def page_boxes(self, index: int) -> dict[str, Any]:
+        """Cases de la page, en pixels de l'image corrigée, pour le mode clic de la visionneuse."""
+        with self.lock:
+            page = self.pages[index].page
+            width, height = scanner.upright_image(page).size if page.img is not None else (0, 0)
+            return {"width": width, "height": height, "boxes": scanner.box_positions(page)}
+
+    def toggle_box(self, index: int, e: int, q: int, c: int, joker: bool = False) -> bool:
+        """Coche ou décoche une case de la copie à la place de la détection ; la note est recalculée."""
+        with self.lock:
+            page = self.pages[index].page
+            if page.matrix_inv is None or page.variant_id is None:
+                raise ValueError("Page non corrigée : alignez-la ou choisissez sa variante d'abord.")
+            mark = next(
+                (
+                    m
+                    for m in page.marks
+                    if scanner.is_box(m) and (m["e"], m["q"], m["c"]) == (e, q, c) and bool(m.get("j")) == joker
+                ),
+                None,
+            )
+            if mark is None:
+                raise ValueError("Case introuvable sur cette page.")
+            checked = scanner.toggle_mark(mark)
+            self._rescore(page)
+            return checked
+
+    def reset_boxes(self, index: int) -> int:
+        """Rend les cases de la page à la détection automatique."""
+        with self.lock:
+            page = self.pages[index].page
+            count = scanner.reset_forced_marks(page)
+            if count:
+                self._rescore(page)
+            return count
 
     def set_malus(self, index: int, malus: float) -> None:
         with self.lock:

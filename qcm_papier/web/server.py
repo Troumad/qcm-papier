@@ -367,6 +367,24 @@ def create_app(session: Session | None = None) -> FastAPI:
         s().set_malus(i, data.get("malus", 0.0))
         return s().page_info(i)
 
+    @app.get("/api/pages/{i}/boxes")
+    def page_boxes(i: int) -> dict[str, Any]:
+        return s().page_boxes(i)
+
+    @app.post("/api/pages/{i}/boxes")
+    def page_toggle_box(i: int, data: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        try:
+            e, q, c = (int(data[k]) for k in ("e", "q", "c"))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("Case à corriger mal désignée (e, q, c).") from None
+        checked = s().toggle_box(i, e, q, c, joker=bool(data.get("joker", False)))
+        return {**s().page_info(i), "checked": checked}
+
+    @app.post("/api/pages/{i}/boxes/reset")
+    def page_reset_boxes(i: int) -> dict[str, Any]:
+        count = s().reset_boxes(i)
+        return {**s().page_info(i), "reset": count}
+
     @app.post("/api/pages/{i}/align")
     def page_align(i: int, data: dict[str, list[list[float]]] = Body(...)) -> dict[str, Any]:
         points = [(float(x), float(y)) for x, y in data.get("points", [])]

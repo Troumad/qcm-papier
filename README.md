@@ -356,7 +356,8 @@ uv run qcm-papier serve -p math/2026/OML1_bis.json   # avec un projet ouvert
   recharger plus tard, même sur une autre machine. Elle conserve aussi les copies
   en attente, leur sélection et le seuil de détection.
 - Dans le tableau des résultats, un clic affiche la page, un double-clic
-  l'ouvre en grand (zoom, n° étudiant, alignement manuel).
+  l'ouvre en grand (zoom, n° étudiant, alignement manuel, cases corrigées à la
+  souris).
 
 ### Questions à réponse libre
 
@@ -524,6 +525,26 @@ trouvés automatiquement, le logiciel demande de les placer à la main :
 > Pour un alignement manuel fiable, évitez de zoomer : restez à 100 % et
 > utilisez la fenêtre à sa taille initiale. Le défilement (scroll) n'affecte
 > pas le placement.
+
+#### Cases corrigées à la souris (interface web)
+
+Quand la lecture automatique se trompe (coche trop légère, case gommée ou
+raturée, trait qui déborde), le correcteur indique lui-même la réponse :
+
+1. Double-cliquez la page dans le tableau des résultats, puis cliquez
+   **Corriger les cases à la souris**.
+2. Cliquez une case : elle passe de non cochée à cochée, ou l'inverse. La note
+   est recalculée aussitôt ; un second clic rend la case à la détection.
+3. Sur la copie corrigée, une **croix violette** marque une coche ajoutée par le
+   correcteur et un **cercle violet barré** une coche retirée. Ces marques
+   figurent aussi sur les copies envoyées aux étudiants.
+4. **Rétablir la détection automatique** annule toutes les corrections de la
+   page.
+
+Le choix du correcteur est conservé dans la sauvegarde de correction et quand
+les cases sont relues avec un autre seuil de détection. Il est perdu si la page
+est corrigée de nouveau (autre variante, alignement manuel, nouvelle
+correction des copies) : faites ces étapes d'abord.
 
 ---
 

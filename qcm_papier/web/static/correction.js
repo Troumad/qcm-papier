@@ -382,7 +382,9 @@
   // -------------------------------------------------------------------------
   // Visionneuse : zoom, n° étudiant, alignement manuel
   // -------------------------------------------------------------------------
-  const viewer = { index: -1, zoom: 1, aligning: false, points: [] };
+  // boxing : mode « corriger les cases à la souris » ; boxes : cases de la page en
+  // pixels de l'image corrigée ; hover : case sous le pointeur.
+  const viewer = { index: -1, zoom: 1, aligning: false, points: [], boxing: false, boxes: [], hover: null, aligned: false };
   const vImg = $("#viewer-img");
   const canvas = $("#viewer-canvas");
 
@@ -407,6 +409,14 @@
   function drawPoints() {
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (viewer.boxing && viewer.hover) {
+      const { x, y, r } = viewer.hover;
+      ctx.strokeStyle = "rgba(190,0,190,0.9)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x * viewer.zoom, y * viewer.zoom, (r * 1.6 + 3) * viewer.zoom, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
     if (!viewer.aligning) return;
     ctx.font = "14px system-ui, sans-serif";
     viewer.points.forEach(([x, y], i) => {
@@ -443,6 +453,11 @@
     $("#viewer-stage").classList.remove("aligning");
     alignLabel();
     const info = await api("GET", `/api/pages/${index}`);
+    viewer.aligned = info.aligned && info.variant !== null;
+    viewer.forced = info.forced || 0;
+    viewer.boxes = viewer.aligned ? (await api("GET", `/api/pages/${index}/boxes`)).boxes : [];
+    viewer.hover = null;
+    boxesLabel();
     $("#v-index").textContent = `Copie ${index + 1} / ${state.results.length}`;
     $("#v-variant").textContent = `Variante : ${info.variant ?? "—"}`;
     $("#v-student").textContent = info.failed && info.note === null ? `⚠ ${info.status}` : `Étudiant : ${info.student_id || "—"} ${info.student !== info.student_id ? info.student : ""}`;
@@ -495,7 +510,77 @@
     await afterPageChange(viewer.index);
   }));
 
+  // -------------------------------------------------------------------------
+  // Cases corrigées à la souris : le clic remplace ce que le scan a détecté
+  // -------------------------------------------------------------------------
+  function boxesLabel(text = "", cls = "status") {
+    const label = $("#v-boxes-label");
+    label.className = cls;
+    const forced = viewer.forced ? ` ${viewer.forced} case(s) corrigée(s) sur cette page.` : "";
+    if (text) label.textContent = text;
+    else if (!viewer.boxing) label.textContent = forced.trim();
+    else if (!viewer.aligned) label.textContent = "Page non corrigée : faites d'abord l'alignement manuel ou donnez la variante.";
+    else label.textContent = "Cliquez une case pour la cocher ou la décocher. Croix violette : coche ajoutée ; cercle barré : coche retirée." + forced;
+    $("#v-boxes-reset").disabled = !viewer.forced;
+  }
+
+  function setBoxing(on) {
+    viewer.boxing = on;
+    viewer.hover = null;
+    $("#v-boxes").setAttribute("aria-pressed", String(on));
+    $("#viewer-stage").classList.toggle("boxes", on);
+    canvas.classList.remove("over-box");
+    boxesLabel();
+    drawPoints();
+  }
+
+  // Case la plus proche du pointeur, dans un rayon un peu plus large que la case.
+  function boxAt(ev) {
+    const x = ev.offsetX / viewer.zoom;
+    const y = ev.offsetY / viewer.zoom;
+    let best = null;
+    let bestDistance = Infinity;
+    for (const box of viewer.boxes) {
+      const distance = Math.hypot(box.x - x, box.y - y);
+      if (distance <= box.r * 1.6 + 3 && distance < bestDistance) { best = box; bestDistance = distance; }
+    }
+    return best;
+  }
+
+  $("#v-boxes").addEventListener("click", () => {
+    if (viewer.aligning) $("#v-align").click();
+    setBoxing(!viewer.boxing);
+  });
+  $("#v-boxes-reset").addEventListener("click", () => guard(async () => {
+    const result = await api("POST", `/api/pages/${viewer.index}/boxes/reset`);
+    await afterPageChange(viewer.index);
+    toast(`${result.reset} case(s) rendue(s) à la détection automatique.`);
+  }));
+  canvas.addEventListener("mousemove", (ev) => {
+    if (!viewer.boxing) return;
+    const box = boxAt(ev);
+    if (box === viewer.hover) return;
+    viewer.hover = box;
+    canvas.classList.toggle("over-box", Boolean(box));
+    drawPoints();
+  });
+  canvas.addEventListener("mouseleave", () => {
+    if (!viewer.hover) return;
+    viewer.hover = null;
+    drawPoints();
+  });
+  canvas.addEventListener("click", (ev) => guard(async () => {
+    if (!viewer.boxing || viewer.aligning) return;
+    const box = boxAt(ev);
+    if (!box) return;
+    const result = await api("POST", `/api/pages/${viewer.index}/boxes`, { e: box.e, q: box.q, c: box.c, joker: box.joker });
+    await afterPageChange(viewer.index);
+    const note = result.note === null ? "—" : result.note.toFixed(2);
+    boxesLabel(`Case ${result.checked ? "cochée" : "décochée"} — note ${note}.`, "status ok");
+  }));
+
   $("#v-align").addEventListener("click", () => {
+    if (viewer.boxing) setBoxing(false);
     viewer.aligning = !viewer.aligning;
     viewer.points = [];
     $("#v-align").setAttribute("aria-pressed", String(viewer.aligning));
