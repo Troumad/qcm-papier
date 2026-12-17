@@ -10,6 +10,14 @@ Principe : un générateur déterministe basé sur un « seed » entier (id de
 variante) auquel on ajoute le nombre premier 32771 (premier > 2^15) à chaque
 itération. Les décisions binaires (sens de lecture, ajout fantôme, ordre
 aléatoire) se font en testant un bit du seed.
+
+Exception volontaire : l'ordre des exercices, des questions et des choix
+(``shuffle_index``). Le code original prenait ``id de variante % longueur``
+(``random_index``) : toutes les questions d'une feuille ayant le même nombre
+de choix recevaient le même ordre de lettres, et deux variantes de mêmes
+restes (588 et 408 pour 4 choix) le même ordre partout. ``shuffle_index``
+mélange l'id de variante avec la place de l'élément : l'ordre change d'une
+question à l'autre et d'une variante à l'autre, toujours reproductible.
 """
 
 from __future__ import annotations
@@ -222,10 +230,37 @@ def insert_exercises(
 # ---------------------------------------------------------------------------
 
 
+_MASK64 = (1 << 64) - 1
+
+
+def _mix64(x: int) -> int:
+    """Brassage entier 64 bits (finaliseur de SplitMix64), déterministe."""
+    x = (x + 0x9E3779B97F4A7C15) & _MASK64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return x ^ (x >> 31)
+
+
+def shuffle_index(seed: int, *keys: int, length: int) -> int:
+    """Index (0..length-1) de l'élément à placer, pour un ordre aléatoire reproductible.
+
+    ``seed`` : id de variante ; ``keys`` : ce qui situe l'élément (type d'ordre,
+    exercice, question…) ; ``length`` : nombre d'éléments restant à placer, qui
+    distingue aussi chaque tirage d'une même liste.
+    """
+    if length <= 0:
+        return 0
+    h = _mix64(seed & _MASK64)
+    for key in (*keys, length):
+        h = _mix64(h ^ (key & _MASK64))
+    return h % length
+
+
 def random_index(seed: int, length: int) -> int:
     """Renvoie ``seed % length`` (sélection d'index pour l'ordre aléatoire).
 
-    Reproduit ``variant_id % exercise_list.length`` du code original.
+    Reproduit ``variant_id % exercise_list.length`` du code original. Le
+    générateur emploie désormais ``shuffle_index`` (voir l'en-tête du module).
     """
     if length <= 0:
         return 0

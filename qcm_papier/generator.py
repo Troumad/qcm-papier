@@ -102,6 +102,9 @@ BIT_EXERCISE_ORDER = 8
 BIT_QUESTION_ORDER = 10
 BIT_CHOICE_ORDER = 11
 
+# Clés de rg.shuffle_index : un ordre propre aux exercices, aux questions, aux choix.
+ORDER_EXERCISE, ORDER_QUESTION, ORDER_CHOICE = 1, 2, 3
+
 # Espacement vertical ajouté entre deux questions empilées (mm).
 QUESTION_GAP = 1.0
 
@@ -562,7 +565,14 @@ def _place_choices(
     choice_iter = 0
     while choice_list:
         if choice_random:
-            choice_index = rg.random_index(variant_id, len(choice_list))
+            choice_index = rg.shuffle_index(
+                variant_id,
+                ORDER_CHOICE,
+                exercise_index,
+                question.get("index", -1),
+                question_iter,
+                length=len(choice_list),
+            )
         else:
             choice_index = 0
         choice = choice_list[choice_index]
@@ -875,7 +885,7 @@ def generate_variant(project: Project, variant_id: int) -> Variant:
 
     while exercise_list:
         if exercise_random:
-            exercise_index = rg.random_index(variant_id, len(exercise_list))
+            exercise_index = rg.shuffle_index(variant_id, ORDER_EXERCISE, length=len(exercise_list))
         else:
             exercise_index = 0
         exercise = exercise_list[exercise_index]
@@ -987,7 +997,9 @@ def generate_variant(project: Project, variant_id: int) -> Variant:
             question_iter = 0
             while question_list:
                 if question_random:
-                    question_index = rg.random_index(variant_id, len(question_list))
+                    question_index = rg.shuffle_index(
+                        variant_id, ORDER_QUESTION, exercise.get("index", -1), length=len(question_list)
+                    )
                 else:
                     question_index = 0
                 question = question_list[question_index]

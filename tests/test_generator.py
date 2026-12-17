@@ -118,3 +118,31 @@ def test_scan_corrige_pdf_genere(tmp_path):
         assert scanner.auto_check(sp, p) is True
         assert sp.variant_id is not None
         assert sp.barcode.startswith("*")
+
+
+def test_ordre_des_choix_different_d_une_question_a_l_autre():
+    """choice_order_always : sur une même feuille, les questions n'ont pas toutes
+    le même ordre de lettres, et deux variantes n'ont pas le même ordre partout."""
+    p = model.Project()
+    p.settings.evaluation_short = "TEST"
+    ex = model.Exercise(name="Exercice 1", index=0)
+    for n in range(12):
+        q = model.Question(name=f"Q{n + 1}", gain=1.0, single=True, index=n)
+        q.choices = [model.Choice(name=lettre, correct=(k == 0), index=k) for k, lettre in enumerate("ABCD")]
+        ex.questions.append(q)
+    p.structure = [ex]
+    s = p.settings
+    s.choice_order_never, s.choice_order_always = False, True
+    s.generate_count, s.generate_variants = 2, "408;588"
+    ids, _ = generator.generate_all(p, retry=False, max_errors=2)
+    assert sorted(ids) == [408, 588]
+
+    def ordres(vid):
+        par_question = {}
+        for m in p.variants.variant(str(vid)).marks:
+            if m.get("e") == 0 and m.get("q") is not None and m.get("c") in (0, 1, 2, 3):
+                par_question.setdefault(m["q"], []).append((m["y"], m["x"], "ABCD"[m["c"]]))
+        return ["".join(lettre for *_, lettre in sorted(v)) for _, v in sorted(par_question.items())]
+
+    assert len(set(ordres(408))) >= 5 and len(set(ordres(588))) >= 5
+    assert ordres(408) != ordres(588)
