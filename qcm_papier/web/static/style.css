@@ -253,6 +253,12 @@ td.failed { color: var(--correcteur); font-weight: 600; }
 }
 .preview:has(img[hidden]) { display: none; }
 .preview img { max-width: 100%; background: #fff; box-shadow: var(--ombre-papier); }
+/* Copie commentée sous la copie scannée : les pages à la suite, comme à l'impression. */
+.feedback-pages { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 14px; }
+.feedback-pages img { max-width: 100%; background: #fff; box-shadow: var(--ombre-papier); }
+dialog h3 { margin: 16px 0 4px; font-size: 14.5px; }
+#promo-subjects td, #promo-subjects th { text-align: left; vertical-align: top; }
+#dlg-promo { width: min(920px, 95vw); }
 
 /* --- Aide ------------------------------------------------------------------------------------------------------ */
 .help {

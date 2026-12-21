@@ -143,6 +143,7 @@
     const img = $("#page-preview");
     img.src = imageUrl(index);
     img.hidden = false;
+    document.dispatchEvent(new CustomEvent("qcm:page-shown", { detail: { index } }));
     document.querySelectorAll("#results tbody tr").forEach((tr, i) => {
       tr.classList.toggle("selected", sortedResults()[i].index === index);
     });

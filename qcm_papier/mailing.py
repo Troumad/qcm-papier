@@ -47,11 +47,19 @@ class MailingError(Exception):
 
 @dataclass
 class Recipient:
-    """Un étudiant destinataire avec ses pages corrigées."""
+    """Un étudiant destinataire avec ses pages corrigées.
+
+    ``attachments`` : pièces jointes déjà prêtes, ``(nom, type MIME, contenu)``,
+    à la place des PNG des pages (copie commentée en PDF). ``breakdown`` :
+    décompte déjà rédigé (copies de plusieurs sujets), à la place de celui
+    calculé avec le projet.
+    """
 
     email: str
     name: str = ""
     pages: list = field(default_factory=list)
+    attachments: list[tuple[str, str, bytes]] | None = None
+    breakdown: str | None = None
 
     @property
     def display(self) -> str:
@@ -167,6 +175,19 @@ def question_breakdown(project, page) -> str:
     return "\n".join(lines)
 
 
+def pages_breakdown(project, pages: list) -> str:
+    """Décompte par question et ligne de note de chaque page d'un étudiant."""
+    parts = []
+    for page in pages:
+        chunk = question_breakdown(project, page)
+        line = note_line(page)
+        if line:
+            chunk = f"{chunk}\n{line}" if chunk else line
+        if chunk:
+            parts.append(chunk)
+    return "\n\n".join(parts)
+
+
 def note_line(page) -> str:
     """Ligne de résumé de la note d'une page : « note : X/T (Y/20) ».
 
@@ -210,19 +231,19 @@ def build_message(
     text = body
     if ds_name:
         text = f"DS : {ds_name}\n\n{text}"
-    if include_breakdown and project is not None:
-        parts = []
-        for page in recipient.pages:
-            chunk = question_breakdown(project, page)
-            line = note_line(page)
-            if line:
-                chunk = f"{chunk}\n{line}" if chunk else line
-            if chunk:
-                parts.append(chunk)
-        breakdown = "\n\n".join(parts)
+    if include_breakdown and recipient.breakdown is not None:
+        if recipient.breakdown:
+            text += "\n\nDécompte des points par question :\n\n" + recipient.breakdown
+    elif include_breakdown and project is not None:
+        breakdown = pages_breakdown(project, recipient.pages)
         if breakdown:
             text += "\n\nDécompte des points par question :\n\n" + breakdown
     msg.set_content(text)
+    if recipient.attachments is not None:
+        for filename, mime, data in recipient.attachments:
+            maintype, _, subtype = mime.partition("/")
+            msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=filename)
+        return msg
     multiple = len(recipient.pages) > 1
     for i, page in enumerate(recipient.pages, 1):
         data = page_png_bytes(page)

@@ -24,12 +24,14 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .. import (
     editing,
+    feedback,
     generator,
     mail_config,
     mailing,
     manual_grading,
     pdf_preview,
     pdf_writer,
+    promo,
     results_export,
     scanner,
     scodoc,
@@ -118,6 +120,13 @@ class Session:
         # Sujet rendu pour l'aperçu, gardé entre deux pages affichées.
         self.preview_pdf: bytes | None = None
         self.variants_stale = False
+        # Corrigé expliqué du projet (copies commentées) et dernière copie commentée affichée.
+        self.advice: feedback.Advice | None = None
+        self.advice_name = ""
+        self._feedback_cache: tuple[tuple, bytes] | None = None
+        # Correction d'une promo : plusieurs sujets, indépendants du projet ouvert.
+        self.promo: promo.Promo | None = None
+        self.promo_mailed: set[str] = set()
         self.saved_project_token = self.project_token()
         self.correction_revision = 0
         self.saved_correction_revision = 0
@@ -167,6 +176,7 @@ class Session:
             self.pages = []
             self.notes = {}
             self.preview_pdf = None
+            self.clear_advice()
 
     def load_project(self, path: str) -> None:
         with open(path, encoding="utf-8") as stream:
@@ -275,7 +285,7 @@ class Session:
                 self.job.error = str(e)
             finally:
                 with self.lock:
-                    if kind != "mail":  # l'envoi des mails ne modifie pas la correction
+                    if kind not in ("mail", "promo"):  # ni les mails ni la promo ne modifient la correction
                         self.correction_revision += 1
                     if kind == "reprise" and not self.job.error:
                         self.saved_project_token = self.project_token()
@@ -371,13 +381,26 @@ class Session:
         settings = self.project.settings
         return settings.evaluation_full or settings.evaluation_short
 
-    def mail_state(self) -> dict[str, Any]:
+    def _promo_recipients(self) -> list[mailing.Recipient]:
+        """Destinataires de la promo : les copies d'un étudiant, tous sujets confondus."""
+        if self.promo is None:
+            raise ValueError("Aucune promo corrigée.")
+        self._promo_students()
+        return mailing.group_by_email([("", page) for page in self.promo.pages])
+
+    def mail_state(self, for_promo: bool = False) -> dict[str, Any]:
         """Résumé avant envoi, progression et compte-rendu du dernier envoi."""
         with self.lock:
-            recipients = mailing.group_by_email(self._marked_pages())
-            already = [r for r in recipients if r.email in self.project.mailed]
-            pending = [r for r in recipients if r.email not in self.project.mailed] or recipients
-            ds_name = self._ds_name()
+            if for_promo:
+                recipients = self._promo_recipients()
+                mailed: set[str] = self.promo_mailed
+                ds_name = ""
+            else:
+                recipients = mailing.group_by_email(self._marked_pages())
+                mailed = self.project.mailed
+                ds_name = self._ds_name()
+            already = [r for r in recipients if r.email in mailed]
+            pending = [r for r in recipients if r.email not in mailed] or recipients
             try:
                 loaded = mail_config.load_account()
                 account = {**vars(loaded), "complete": loaded.complete}
@@ -393,6 +416,7 @@ class Session:
                 "ds_name": ds_name,
                 "subject": f"Votre copie corrigée — {ds_name}" if ds_name else "Votre copie corrigée",
                 "body": mailing.DEFAULT_BODY,
+                "advice": self.advice is not None,
                 "running": running,
                 "retrying": running and self.mail_retrying,
                 "job": vars(self.job).copy() if self.job.kind == "mail" else None,
@@ -409,15 +433,33 @@ class Session:
         resend: bool = False,
         index: int | None = None,
         address: str = "",
+        commented: bool = False,
+        scope: str = "errors",
+        show_marks: bool = True,
+        for_promo: bool = False,
     ) -> None:
         """Envoie les copies en arrière-plan (toutes, ou celle de la page ``index``).
 
         Le mot de passe ne sert qu'à cet envoi : il n'est ni stocké ni renvoyé.
+        ``commented`` : la pièce jointe est la copie commentée en PDF (copie, erreurs et corrigé
+        expliqué, étendue ``scope``) au lieu de l'image de la copie. Sans ``show_marks``, ni note
+        ni points ne partent (notes provisoires). ``for_promo`` : copies de la promo corrigée,
+        toujours commentées.
         """
         if not password:
             raise ValueError("Mot de passe SMTP manquant : il est demandé à chaque envoi, jamais mémorisé.")
+        if scope not in feedback.SCOPES:
+            raise ValueError("Étendue inconnue : « errors » ou « all ».")
+        include_breakdown = include_breakdown and show_marks
         with self.lock:
-            if index is not None:
+            if for_promo:
+                recipients = self._promo_recipients()
+                mailed_target: set[str] = self.promo_mailed
+                if not resend:
+                    recipients = [r for r in recipients if r.email not in mailed_target] or recipients
+                packets: list[feedback.Packet] = list(self.promo.subjects) if self.promo else []
+                commented = True
+            elif index is not None:
                 page = self.pages[index].page
                 email = (address or "").strip() or (page.student_email or "")
                 if not email:
@@ -430,6 +472,9 @@ class Session:
                 recipients = mailing.group_by_email(self._marked_pages())
                 if not resend:
                     recipients = [r for r in recipients if r.email not in self.project.mailed] or recipients
+            if not for_promo:
+                mailed_target = self.project.mailed
+                packets = [self._packet()]
             if selftest:
                 account = mail_config.load_account()
                 recipients = [
@@ -441,7 +486,7 @@ class Session:
             if not recipients:
                 raise ValueError("Aucun destinataire : chargez la table étudiants (levée d'anonymat) puis corrigez.")
             project = self.project
-            ds_name = self._ds_name()
+            ds_name = "" if for_promo else self._ds_name()
             control = mailing.SendControl()
             self.mail_control = control
             self.mail_reports = []
@@ -453,7 +498,7 @@ class Session:
         def remember() -> None:
             if not selftest:
                 with self.lock:
-                    project.mailed |= sent
+                    mailed_target.update(sent)
 
         def progress(i, total, ok, failed, retry=0, seconds=0) -> None:
             remember()
@@ -464,7 +509,28 @@ class Session:
                 message += f" — essai {retry + 1} refusé" + (f", nouvel essai dans {seconds} s" if seconds else "")
             self.job.message = message
 
+        def attach() -> None:
+            """Copie commentée de chaque destinataire, et son décompte quand les sujets diffèrent."""
+            for n, recipient in enumerate(recipients, 1):
+                self.job.message = f"Préparation des copies commentées {n}/{len(recipients)}"
+                with self.lock:
+                    data = feedback.copies_pdf(packets, scope=scope, show_marks=show_marks, only=recipient.pages)
+                    recipient.attachments = [("copie_commentee.pdf", "application/pdf", data)]
+                    if for_promo:
+                        wanted = {id(p) for p in recipient.pages}
+                        recipient.breakdown = "\n\n".join(
+                            filter(
+                                None,
+                                (
+                                    mailing.pages_breakdown(pk.project, [p for p in pk.pages if id(p) in wanted])
+                                    for pk in packets
+                                ),
+                            )
+                        )
+
         def work() -> None:
+            if commented:
+                attach()
             try:
                 reports = mailing.send_all(
                     recipients,
@@ -516,6 +582,198 @@ class Session:
         control = self.mail_control
         if control is not None:
             control.skip()
+
+    # ------------------------------------------------------------------
+    # Copies commentées et statistiques (corrigé expliqué facultatif)
+    # ------------------------------------------------------------------
+    def set_advice(self, name: str, data: bytes) -> None:
+        """Charge le corrigé expliqué du projet ouvert (refusé s'il n'a pas les mêmes bonnes réponses)."""
+        advice = feedback.load_advice(data)
+        with self.lock:
+            feedback.check_advice(advice, self.project)
+            self.advice, self.advice_name = advice, _safe_name(name)
+            self._feedback_cache = None
+
+    def clear_advice(self) -> None:
+        with self.lock:
+            self.advice, self.advice_name = None, ""
+            self._feedback_cache = None
+
+    def feedback_state(self) -> dict[str, Any]:
+        with self.lock:
+            advice = self.advice
+            return {
+                "loaded": advice is not None,
+                "name": self.advice_name,
+                "title": advice.title if advice else "",
+                "questions": len(advice.questions) if advice else 0,
+                "copies": sum(1 for m in self.pages if feedback.is_read(m.page)),
+            }
+
+    def _packet(self) -> feedback.Packet:
+        return feedback.Packet(self.project, [m.page for m in self.pages], self.advice, name=self._ds_name())
+
+    def _file_stem(self) -> str:
+        stem = os.path.splitext(os.path.basename(self.project_path or ""))[0]
+        return _safe_name(stem or self.project.settings.evaluation_short or "qcm")
+
+    def copies_pdf(self, scope: str = "errors", show_marks: bool = True, index: int | None = None) -> tuple[str, bytes]:
+        """Copies commentées de la promo (ou de la page ``index``) en un seul PDF."""
+        with self.lock:
+            only = None if index is None else [self.pages[index].page]
+            data = feedback.copies_pdf([self._packet()], scope=scope, show_marks=show_marks, only=only)
+            if index is None:
+                return f"copies_commentees_{self._file_stem()}.pdf", data
+            page = self.pages[index].page
+            return f"copie_commentee_{_safe_name(page.student_name or page.student_id or str(index + 1))}.pdf", data
+
+    def statistics_pdf(self) -> tuple[str, bytes]:
+        with self.lock:
+            return f"statistiques_{self._file_stem()}.pdf", feedback.statistics_pdf([self._packet()])
+
+    def _feedback_preview(self, index: int, scope: str, show_marks: bool) -> bytes:
+        """Copie commentée de la page affichée, gardée tant que rien ne change."""
+        with self.lock:
+            key = (index, scope, show_marks, self.correction_revision, id(self.advice), id(self.pages[index].page))
+            if self._feedback_cache is None or self._feedback_cache[0] != key:
+                self._feedback_cache = (key, self.copies_pdf(scope, show_marks, index)[1])
+            return self._feedback_cache[1]
+
+    def feedback_sizes(self, index: int, scope: str, show_marks: bool) -> list[tuple[float, float]]:
+        return pdf_preview.page_sizes(self._feedback_preview(index, scope, show_marks))
+
+    def feedback_image(self, index: int, number: int, scope: str, show_marks: bool, dpi: int) -> bytes:
+        return pdf_preview.render_page(self._feedback_preview(index, scope, show_marks), number, dpi)
+
+    # ------------------------------------------------------------------
+    # Promo : plusieurs sujets et leurs paquets de copies, corrigés d'un coup
+    # ------------------------------------------------------------------
+    def _store_files(self, prefix: str, files: list[tuple[str, bytes]]) -> list[str]:
+        """Écrit des fichiers téléversés dans un dossier de travail en gardant leurs sous-dossiers."""
+        folder = tempfile.mkdtemp(prefix=prefix, dir=self.work_dir)
+        paths = []
+        for name, data in files:
+            parts = [_safe_name(part) for part in re.split(r"[\\/]+", name) if part not in ("", ".", "..")]
+            if not parts or parts[-1].startswith("."):
+                continue
+            target = os.path.join(folder, *parts)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as stream:
+                stream.write(data)
+            paths.append(target)
+        return paths
+
+    def open_devoir(self, files: list[tuple[str, bytes]]) -> dict[str, Any]:
+        """Ouvre un devoir : le projet, ses scans (prêts à corriger) et son corrigé expliqué.
+
+        ``files`` : (chemin relatif, contenu) du dossier d'un sujet. Remplace le projet et la
+        correction en cours.
+        """
+        if not files:
+            raise ValueError("Dossier vide : choisissez le dossier d'un devoir.")
+        with self.lock:
+            if self.job.running:
+                raise RuntimeError("Une tâche est déjà en cours.")
+        found, _advices, scans = promo.sort_files(self._store_files("devoir-", files))
+        if not found.subjects:
+            raise ValueError("Ce dossier ne contient aucun projet qcm-papier avec variantes.")
+        if len(found.subjects) > 1:
+            raise ValueError(
+                f"Ce dossier contient {len(found.subjects)} sujets : ouvrez le dossier d'un seul devoir, "
+                "ou utilisez « Ajouter un devoir à la promo »."
+            )
+        subject = found.subjects[0]
+        with self.lock:
+            self.load_project(subject.path)
+            self.project_path = None  # fichiers téléversés : pas de chemin d'origine
+            self.copies, self.pages, self.notes = [], [], {}
+            self.advice, self.advice_name = subject.advice, subject.advice_file
+            self._feedback_cache = None
+            for path in scans:
+                with open(path, "rb") as stream:
+                    self.add_copy(os.path.basename(path), stream.read())
+            self.correction_revision += 1
+            self.saved_correction_revision = self.correction_revision
+            return {
+                "project": os.path.basename(subject.path),
+                "copies": len(self.copies),
+                "advice": self.advice_name,
+                "ignored": [{"file": f, "reason": r} for f, r in found.ignored],
+            }
+
+    def start_promo(self, files: list[tuple[str, bytes]]) -> None:
+        """Ajoute des devoirs à la promo et corrige leurs copies en arrière-plan.
+
+        ``files`` : (chemin relatif, contenu) de projets, scans et corrigés expliqués. Les dossiers
+        sont conservés : à choix égal, une copie ou un corrigé va au sujet de son dossier.
+        """
+        if not files:
+            raise ValueError("Aucun fichier : choisissez le dossier d'un devoir.")
+        with self.lock:
+            if self.job.running:
+                raise RuntimeError("Une tâche est déjà en cours.")
+        paths = self._store_files("promo-", files)
+        students = dict(self.project.students) or None
+        clair = self.clair
+
+        def progress(done: int, total: int, message: str) -> None:
+            self.job.done, self.job.total, self.job.message = done, total, message
+
+        def work() -> None:
+            with self.lock:
+                if self.promo is None:
+                    self.promo = promo.Promo()
+                result = self.promo
+            try:
+                promo.extend(result, paths, students=students, clair=clair, progress=progress)
+            finally:
+                with self.lock:
+                    if not result.subjects:
+                        self.promo = None
+            self.job.message = f"{len(result.pages)} copie(s) corrigée(s) sur {len(result.subjects)} sujet(s)."
+
+        self._start_job("promo", len(paths), work)
+
+    def clear_promo(self) -> None:
+        with self.lock:
+            self.promo = None
+            self.promo_mailed = set()
+
+    def _promo_students(self) -> None:
+        """Levée d'anonymat de la promo avec la table étudiants chargée dans l'interface."""
+        if self.promo is not None and self.project.students:
+            promo.apply_students(self.promo, self.project.students)
+
+    def promo_state(self) -> dict[str, Any]:
+        with self.lock:
+            self._promo_students()
+            running = self.job.running and self.job.kind == "promo"
+            return {
+                "loaded": self.promo is not None,
+                "running": running,
+                "job": vars(self.job).copy() if self.job.kind == "promo" else None,
+                "students": len(self.project.students),
+                "mailed": len(self.promo_mailed),
+                **(promo.summary(self.promo) if self.promo is not None else {}),
+            }
+
+    def _promo(self) -> promo.Promo:
+        if self.promo is None:
+            raise ValueError("Aucune promo corrigée : choisissez d'abord le dossier de la promo.")
+        self._promo_students()
+        return self.promo
+
+    def promo_copies_pdf(self, scope: str = "errors", show_marks: bool = True) -> bytes:
+        with self.lock:
+            return feedback.copies_pdf(list(self._promo().subjects), scope=scope, show_marks=show_marks)
+
+    def promo_statistics_pdf(self) -> bytes:
+        with self.lock:
+            return feedback.statistics_pdf(list(self._promo().subjects))
+
+    def promo_notes(self, min0: bool = False) -> bytes:
+        with self.lock:
+            return promo.export_notes(self._promo(), min0=min0)
 
     # ------------------------------------------------------------------
     # Scodoc
@@ -803,6 +1061,7 @@ class Session:
                             "clair": self.clair,
                             "checked": {copy.name: copy.checked for copy in self.copies},
                             "restored_files": sorted({marked.file_name for marked in self.pages}),
+                            "advice_name": self.advice_name,
                         }
                     ),
                 )
@@ -812,6 +1071,8 @@ class Session:
                     zf.write(os.path.join(images, name), f"correction_images/{name}")
                 for copy in self.copies:
                     zf.write(copy.path, f"copies/{copy.name}")
+                if self.advice is not None:
+                    zf.writestr("corrige_explique.pdf", self.advice.pdf)
         shutil.rmtree(tmp, ignore_errors=True)
         return buf.getvalue()
 
@@ -849,6 +1110,12 @@ class Session:
                 self.load_project(project_path)
                 self.project_path = None
             self.clair = clair
+            self.clear_advice()
+            advice_path = os.path.join(folder, "corrige_explique.pdf")
+            if os.path.exists(advice_path):
+                with open(advice_path, "rb") as stream:
+                    self.advice = feedback.load_advice(stream.read())
+                self.advice_name = str(meta.get("advice_name") or "corrige_explique.pdf")
             self.copies = [
                 CopyFile(path=os.path.join(copies_dir, n), name=n, checked=bool(meta.get("checked", {}).get(n, False)))
                 for n in names

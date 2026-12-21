@@ -40,6 +40,18 @@
       <input id="input-project" type="file" accept=".json,application/json" hidden>
     </div>
     <p id="file-status" class="muted"></p>
+    <h3>Devoirs</h3>
+    <p class="muted">
+      Un devoir est le dossier d'un sujet : son projet (<code>.json</code> avec variantes), son corrigé expliqué
+      (<code>*_corrige_etudiants.pdf</code>) et un dossier <code>scans/</code> avec les copies scannées. QCM Python
+      le prépare pour chaque tirage, dans <code>devoirs/</code>.
+    </p>
+    <div class="row wrap">
+      <button id="btn-open-devoir" title="Charge le projet, les copies et le corrigé expliqué d'un sujet">Ouvrir un devoir…</button>
+      <button id="btn-add-devoir" title="Corrige ce devoir et l'ajoute à la promo : plusieurs sujets, un seul PDF de copies commentées, un classeur de notes, des statistiques">Ajouter un devoir à la promo…</button>
+      <button id="btn-show-promo">Promo en cours…</button>
+      <input id="input-devoir" type="file" webkitdirectory multiple hidden>
+    </div>
   </section>
 
   <!-- Informations -->
@@ -158,6 +170,8 @@
       <button id="btn-students">Table étudiants (Scodoc)…</button>
       <button id="btn-export">Exporter les résultats…</button>
       <button id="btn-mail">Envoyer les copies par mail…</button>
+      <button id="btn-feedback" title="Copie de chaque étudiant avec ses erreurs et le corrigé expliqué, PDF de la promo, statistiques des réponses">Copies commentées et statistiques…</button>
+      <button id="btn-promo" title="Plusieurs sujets et leurs paquets de copies, corrigés d'un coup">Corriger une promo…</button>
       <button id="btn-remove">Supprimer…</button>
       <button id="btn-save-state">Sauvegarder…</button>
       <button id="btn-load-state">Recharger…</button>
@@ -195,8 +209,11 @@
       <button id="btn-prev">Précédent</button>
       <button id="btn-next">Suivant</button>
       <button id="btn-enlarge">Agrandir</button>
+      <label class="check"><input type="checkbox" id="feedback-show"> Afficher la copie commentée (erreurs et corrigé)</label>
     </div>
     <div class="preview"><img id="page-preview" alt="Page corrigée" hidden></div>
+    <p id="feedback-preview-status" class="status" hidden></p>
+    <div id="feedback-pages" class="feedback-pages" hidden></div>
 
     <section id="manual-grading" class="manual" hidden aria-labelledby="manual-title">
       <h2 id="manual-title">Questions à réponse libre</h2>
@@ -355,6 +372,12 @@
     <label>Objet <input id="mail-subject"></label>
   </div>
   <label class="mail-body">Message <textarea id="mail-body" rows="6"></textarea></label>
+  <label class="check"><input type="checkbox" id="mail-commented"> Joindre la copie commentée en PDF (copie, erreurs et corrigé expliqué) au lieu de l'image de la copie</label>
+  <label id="mail-scope-label">Questions reprises dans la copie commentée <select id="mail-scope">
+      <option value="errors">Seulement les erreurs et les questions sans réponse</option>
+      <option value="all">Toutes les questions</option>
+  </select></label>
+  <label class="check"><input type="checkbox" id="mail-marks" checked> Indiquer la note et les points (à décocher tant que les notes peuvent encore changer)</label>
   <label class="check"><input type="checkbox" id="mail-breakdown" checked> Inclure le décompte des points par question</label>
   <label class="check"><input type="checkbox" id="mail-selftest"> Test : m'envoyer ces mails à moi-même (expéditeur), un par étudiant</label>
   <label class="check" id="mail-resend-label"><input type="checkbox" id="mail-resend"> Renvoyer aussi aux étudiants ayant déjà reçu leur copie</label>
@@ -419,6 +442,81 @@
   </div>
 </dialog>
 
+<!-- Copies commentées et statistiques -->
+<dialog id="dlg-feedback" aria-labelledby="feedback-title">
+  <h2 id="feedback-title">Copies commentées et statistiques</h2>
+  <p class="muted">
+    La copie commentée d'un étudiant réunit sa copie scannée, puis ses réponses question par question avec la bonne
+    réponse. Avec un <strong>corrigé expliqué</strong>, chaque question ratée est reprise avec son énoncé, la bonne
+    réponse et l'explication, et les cases cochées par l'étudiant y sont entourées.
+  </p>
+  <h3>Corrigé expliqué</h3>
+  <p id="feedback-advice" class="status"></p>
+  <div class="row wrap">
+    <button id="feedback-load" type="button">Charger le corrigé expliqué (PDF)…</button>
+    <button id="feedback-remove" type="button" hidden>Retirer le corrigé</button>
+    <input id="input-advice" type="file" accept=".pdf,application/pdf" hidden>
+  </div>
+  <p class="muted">QCM Python le produit avec chaque tirage : fichier <code>*_corrige_etudiants.pdf</code> (documents enseignant).</p>
+  <h3>Réglages</h3>
+  <label>Questions reprises <select id="feedback-scope">
+      <option value="errors">Seulement les erreurs et les questions sans réponse</option>
+      <option value="all">Toutes les questions</option>
+  </select></label>
+  <label class="check"><input type="checkbox" id="feedback-marks" checked> Indiquer la note et les points (à décocher tant que les notes peuvent encore changer)</label>
+  <h3>Documents</h3>
+  <div class="row wrap">
+    <button id="feedback-class" type="button">Copies commentées de la promo (un seul PDF)…</button>
+    <button id="feedback-one" type="button">Copie commentée affichée…</button>
+    <button id="feedback-stats" type="button">Statistiques des réponses (enseignant)…</button>
+  </div>
+  <p id="feedback-status" class="status" role="status"></p>
+  <div class="row end"><button data-close>Fermer</button></div>
+</dialog>
+
+<!-- Correction d'une promo -->
+<dialog id="dlg-promo" aria-labelledby="promo-title">
+  <h2 id="promo-title">Corriger une promo</h2>
+  <p class="muted">
+    Ajoutez les devoirs de la promo, un dossier par sujet : son <strong>projet</strong> qcm-papier (<code>.json</code>
+    avec variantes), les <strong>scans</strong> de ses copies (PDF ou images) et, s'il existe, son
+    <strong>corrigé expliqué</strong> (<code>*_corrige_etudiants.pdf</code>). Vous pouvez aussi donner un dossier qui
+    en contient plusieurs : chaque copie est rendue à son sujet grâce à son code-barres. Le projet ouvert et sa
+    correction ne sont pas modifiés.
+  </p>
+  <div class="row wrap">
+    <button id="promo-folder" type="button">Ajouter un devoir (dossier)…</button>
+    <button id="promo-files" type="button">Ajouter des fichiers…</button>
+    <button id="promo-students" type="button">Table étudiants (Scodoc)…</button>
+    <button id="promo-clear" type="button" hidden>Oublier cette promo</button>
+    <input id="input-promo-folder" type="file" webkitdirectory multiple hidden>
+    <input id="input-promo-files" type="file" accept=".json,.pdf,.png,.jpg,.jpeg" multiple hidden>
+  </div>
+  <p id="promo-status" class="status" role="status"></p>
+  <div id="promo-result" hidden>
+    <div class="table-wrap">
+      <table id="promo-subjects">
+        <thead><tr><th>Sujet</th><th>Projet</th><th>Corrigé expliqué</th><th>Scans</th><th>Copies</th><th>Moyenne</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <ul id="promo-issues" class="mail-failures"></ul>
+    <label>Questions reprises dans les copies commentées <select id="promo-scope">
+        <option value="errors">Seulement les erreurs et les questions sans réponse</option>
+      <option value="all">Toutes les questions</option>
+    </select></label>
+    <label class="check"><input type="checkbox" id="promo-marks" checked> Indiquer la note et les points (à décocher tant que les notes peuvent encore changer)</label>
+    <label class="check"><input type="checkbox" id="promo-min0"> Monter les notes négatives à 0 dans le classeur</label>
+    <div class="row wrap">
+      <button id="promo-copies" type="button">Copies commentées (un seul PDF)…</button>
+      <button id="promo-stats" type="button">Statistiques des réponses (enseignant)…</button>
+      <button id="promo-notes" type="button">Notes de la promo (Excel, un onglet par sujet)…</button>
+      <button id="promo-mail" type="button">Envoyer les copies commentées par mail…</button>
+    </div>
+  </div>
+  <div class="row end"><button data-close>Fermer</button></div>
+</dialog>
+
 <!-- Page agrandie -->
 <dialog id="dlg-viewer" class="viewer">
   <div class="viewer-main">
@@ -471,5 +569,7 @@
 <script src="/static/preview.js"></script>
 <script src="/static/settings.js"></script>
 <script src="/static/mail.js"></script>
+<script src="/static/feedback.js"></script>
+<script src="/static/promo.js"></script>
 </body>
 </html>

@@ -537,6 +537,59 @@ option le décompte des points par question, le malus et la note sur 20.
   (erreur 5xx) n'est pas réessayée. **Annuler l'envoi** s'arrête après le
   mail en cours et affiche le compte-rendu.
 
+Dans l'interface web, la pièce jointe peut être la **copie commentée** en PDF
+(voir ci-dessous) au lieu de l'image, et la case « Indiquer la note et les
+points » se décoche tant que les notes peuvent encore changer : ni note, ni
+points, ni décompte ne partent alors.
+
+#### Copies commentées, statistiques et promo (interface web, application de bureau)
+
+Onglet **Correction** → **Copies commentées et statistiques…** :
+
+- **Copie commentée** d'un étudiant : sa copie scannée (cases en vert ou
+  rouge), puis ses réponses question par question avec la bonne réponse. La
+  case « Afficher la copie commentée » la montre sous la copie affichée.
+- **Corrigé expliqué** (facultatif) : un PDF où chaque question tient dans un
+  cadre (énoncé, bonne réponse, explication), accompagné de la position de
+  ces cadres. Chaque question ratée est alors reprise telle qu'elle est mise
+  en page dans le corrigé, et les cases cochées par l'étudiant y sont
+  entourées (vert : juste, rouge : faux). L'application « QCM Python »
+  produit ce fichier avec chaque tirage (`*_corrige_etudiants.pdf`) ; le
+  format est décrit en tête de `qcm_papier/feedback.py`. Un corrigé dont les
+  bonnes réponses ne sont pas celles du projet est refusé. Il est conservé
+  dans la sauvegarde de la correction.
+- **Copies commentées de la promo** : toutes les copies dans un seul PDF,
+  triées par nom, un signet par étudiant ; au choix les seules erreurs ou
+  toutes les questions, avec ou sans les notes.
+- **Statistiques des réponses** (document enseignant) : notes (moyenne,
+  médiane, répartition), puis pour chaque question la part de réponses
+  justes, en partie justes, fausses et vides et la part de chaque
+  proposition ; avec un corrigé expliqué, le détail question par question.
+
+**Devoirs.** Un devoir est le dossier d'un sujet : son projet (`.json` avec
+variantes), son corrigé expliqué et un sous-dossier `scans/` avec les copies.
+Onglet **Fichier** → **Ouvrir un devoir…** charge le projet, les copies et
+le corrigé d'un coup ; il reste à lancer la correction.
+
+**Promo : plusieurs sujets.** Onglet **Fichier** → **Ajouter un devoir à la
+promo…** (ou onglet Correction → **Corriger une promo…**) corrige le devoir
+choisi et l'ajoute à la promo, sans toucher au projet ouvert. On peut aussi
+donner un dossier qui contient plusieurs devoirs, ou des fichiers en vrac :
+chaque copie est rendue au sujet dont elle porte le code-barres, chaque
+corrigé au sujet dont il a les bonnes réponses. La promo donne ensuite :
+
+- les copies commentées de tous les étudiants en un seul PDF ;
+- les statistiques des réponses, sujet par sujet ;
+- les notes dans un classeur Excel : feuille **Notes** (tous les étudiants,
+  avec leur sujet) et **un onglet par sujet** pour les réponses, puisque les
+  questions diffèrent d'un sujet à l'autre ;
+- l'envoi à chaque étudiant de sa copie commentée, avec ou sans note.
+
+La levée d'anonymat est celle de l'onglet Correction (table étudiants Scodoc).
+La promo n'est pas enregistrée : elle se refait en rajoutant ses devoirs. Les
+identifiants de variantes doivent différer d'un sujet à l'autre (QCM Python
+s'en charge dans une même série).
+
 #### Alignement manuel des repères
 
 Si une copie est mal scannée et que les 5 repères d'orientation ne sont pas

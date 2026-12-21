@@ -100,7 +100,8 @@ def create_app(session: Session | None = None) -> FastAPI:
                     s().copies = []
                     s().pages = []
                     s().notes = {}
-                elif path.startswith(("/api/copies", "/api/pages/", "/api/correction/")) or path in {
+                    s().clear_advice()
+                elif path.startswith(("/api/copies", "/api/pages/", "/api/correction/", "/api/feedback/")) or path in {
                     "/api/scodoc/students",
                     "/api/scodoc/api/students",
                 }:
@@ -192,6 +193,11 @@ def create_app(session: Session | None = None) -> FastAPI:
         sess.load_project(await _save_upload(file))
         sess.project_path = None  # fichier téléversé : pas de chemin d'origine
         return project_state()
+
+    @app.post("/api/devoir/open")
+    async def devoir_open(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+        opened = s().open_devoir([(upload.filename or "fichier", await upload.read()) for upload in files])
+        return {**project_state(), "devoir": opened}
 
     @app.post("/api/project/save")
     def project_save() -> dict[str, str]:
@@ -486,6 +492,9 @@ def create_app(session: Session | None = None) -> FastAPI:
             resend=bool(data.get("resend", False)),
             index=None if index is None else int(index),
             address=str(data.get("address") or ""),
+            commented=bool(data.get("commented", False)),
+            scope=str(data.get("scope") or "errors"),
+            show_marks=bool(data.get("show_marks", True)),
         )
         return s().mail_state()
 
@@ -541,6 +550,91 @@ def create_app(session: Session | None = None) -> FastAPI:
         name, data = s().export_results(min0)
         media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         return _attachment(data, name, media)
+
+    # -- Copies commentées et statistiques -------------------------------
+    PDF = "application/pdf"
+
+    @app.get("/api/feedback")
+    def feedback_state() -> dict[str, Any]:
+        return s().feedback_state()
+
+    @app.post("/api/feedback/advice")
+    async def feedback_advice(file: UploadFile = File(...)) -> dict[str, Any]:
+        s().set_advice(file.filename or "corrige.pdf", await file.read())
+        return s().feedback_state()
+
+    @app.delete("/api/feedback/advice")
+    def feedback_advice_remove() -> dict[str, Any]:
+        s().clear_advice()
+        return s().feedback_state()
+
+    @app.get("/api/feedback/copies.pdf")
+    def feedback_copies(scope: str = "errors", marks: bool = True, index: int | None = None) -> Response:
+        name, data = s().copies_pdf(scope, marks, index)
+        return _attachment(data, name, PDF)
+
+    @app.get("/api/feedback/statistics.pdf")
+    def feedback_statistics() -> Response:
+        name, data = s().statistics_pdf()
+        return _attachment(data, name, PDF)
+
+    @app.get("/api/pages/{i}/feedback")
+    def page_feedback(i: int, scope: str = "errors", marks: bool = True) -> dict[str, Any]:
+        sizes = s().feedback_sizes(i, scope, marks)
+        return {"pages": len(sizes), "sizes": [[w, h] for w, h in sizes]}
+
+    @app.get("/api/pages/{i}/feedback/{n}")
+    def page_feedback_image(
+        i: int, n: int, scope: str = "errors", marks: bool = True, dpi: int = pdf_preview.DPI_DEFAULT
+    ) -> Response:
+        return Response(content=s().feedback_image(i, n, scope, marks, dpi), media_type="image/png")
+
+    # -- Promo : plusieurs sujets, plusieurs paquets de copies -----------
+    @app.get("/api/promo")
+    def promo_state() -> dict[str, Any]:
+        return s().promo_state()
+
+    @app.post("/api/promo")
+    async def promo_start(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+        s().start_promo([(upload.filename or "fichier", await upload.read()) for upload in files])
+        return s().promo_state()
+
+    @app.delete("/api/promo")
+    def promo_clear() -> dict[str, Any]:
+        s().clear_promo()
+        return s().promo_state()
+
+    @app.get("/api/promo/copies.pdf")
+    def promo_copies(scope: str = "errors", marks: bool = True) -> Response:
+        return _attachment(s().promo_copies_pdf(scope, marks), "copies_commentees_promo.pdf", PDF)
+
+    @app.get("/api/promo/statistics.pdf")
+    def promo_statistics() -> Response:
+        return _attachment(s().promo_statistics_pdf(), "statistiques_promo.pdf", PDF)
+
+    @app.get("/api/promo/notes.xlsx")
+    def promo_notes(min0: bool = False) -> Response:
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return _attachment(s().promo_notes(min0), "notes_promo.xlsx", media)
+
+    @app.get("/api/promo/mail")
+    def promo_mail_state() -> dict[str, Any]:
+        return s().mail_state(for_promo=True)
+
+    @app.post("/api/promo/mail/send")
+    def promo_mail_send(data: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        s().start_mail(
+            str(data.get("password") or ""),
+            subject=str(data.get("subject") or ""),
+            body=str(data.get("body") or ""),
+            include_breakdown=bool(data.get("include_breakdown", True)),
+            selftest=bool(data.get("selftest", False)),
+            resend=bool(data.get("resend", False)),
+            scope=str(data.get("scope") or "errors"),
+            show_marks=bool(data.get("show_marks", True)),
+            for_promo=True,
+        )
+        return s().mail_state(for_promo=True)
 
     @app.get("/api/state/save")
     def state_save() -> Response:

@@ -160,6 +160,101 @@ def _widths(ws, widths: dict[int, float]) -> None:
         ws.column_dimensions[get_column_letter(col)].width = width
 
 
+def _answers_sheet(ws, rows: list[_Row], questions: list[tuple[int, int, str]]) -> None:
+    """Feuille « Réponses » : une ligne par copie, une colonne colorée par question."""
+    titles = [f"Q{n}" for n in range(1, len(questions) + 1)]
+    _header(ws, ["N° étudiant", "Nom", "Prénom", "Variante", *titles, "Note"])
+    for n, (_e, _q, title) in enumerate(questions):
+        ws.cell(row=1, column=5 + n).comment = Comment(title, "QCM-Papier")
+    for r in rows:
+        ws.append([r.student_id, r.name, r.firstname, r.variant, *(v for v, _ in r.answers), r.note])
+        line = ws.max_row
+        for n, (_v, style) in enumerate(r.answers):
+            cell = ws.cell(row=line, column=5 + n)
+            cell.alignment = Alignment(horizontal="center")
+            if style:
+                cell.fill = _FILLS[style]
+        ws.cell(row=line, column=5 + len(questions)).number_format = "0.00"
+    _widths(ws, {1: 13, 2: 22, 3: 18, 4: 9, **{5 + n: 7 for n in range(len(questions))}})
+    ws.freeze_panes = "E2"
+    ws.auto_filter.ref = ws.dimensions
+
+
+def _key_lines(project: Project, rows: list[_Row], questions: list[tuple[int, int, str]]) -> list[list]:
+    """Bonnes lettres de chaque variante rencontrée : [variante, Q1, Q2…]."""
+    lines = []
+    for vid in sorted({r.variant for r in rows if r.variant is not None}):
+        labels = _labels(project, vid)
+        line: list = [vid]
+        for e, q, _ in questions:
+            question = project.structure[e].questions[q]
+            if question.manual:
+                line.append(f"/{float(question.gain):g}")
+                continue
+            line.append(_letters(labels, e, q, [c for c, ch in enumerate(question.choices) if ch.correct], False))
+        lines.append(line)
+    return lines
+
+
+def _sheet_title(name: str, used: set[str]) -> str:
+    """Nom d'onglet valable pour Excel (31 caractères, sans / \\ ? * [ ] :), unique."""
+    base = "".join("-" if c in "/\\?*[]:" else c for c in name).strip().strip("'") or "Sujet"
+    title, n = base[:31], 1
+    while title.lower() in used:
+        n += 1
+        suffix = f" ({n})"
+        title = base[: 31 - len(suffix)] + suffix
+    used.add(title.lower())
+    return title
+
+
+def export_promo(subjects: list[tuple[str, Project, list[scanner.ScannedPage]]], min0: bool = False) -> bytes:
+    """Classeur d'une promo corrigée sur plusieurs sujets.
+
+    ``subjects`` : (nom, projet, pages) de chaque sujet. Feuille **Notes** : tous les étudiants, avec leur
+    sujet. Puis **un onglet par sujet** : les réponses question par question (les questions diffèrent d'un sujet
+    à l'autre) et, dessous, les bonnes réponses de chaque variante.
+    """
+    wb = Workbook()
+    notes = wb.active
+    notes.title = "Notes"
+    _header(notes, ["N° étudiant", "Nom", "Prénom", "Sujet", "Note", "Remarque"])
+    used = {"notes"}
+    all_rows = []
+    sheets = []
+    for name, project, pages in subjects:
+        rows = build_rows(project, pages, min0=min0)
+        sheets.append((_sheet_title(name, used), project, rows))
+        all_rows += [(r, sheets[-1][0]) for r in rows]
+    # Un étudiant présent dans deux sujets (copie mal rangée, rattrapage) : signalé sur ses deux lignes.
+    seen = Counter(r.student_id for r, _ in all_rows if r.student_id)
+    all_rows.sort(
+        key=lambda item: (not item[0].student_id, item[0].name.lower(), item[0].firstname.lower(), item[0].student_id)
+    )
+    for r, title in all_rows:
+        remark = r.remark
+        if r.student_id and seen[r.student_id] > 1 and "doublon" not in remark:
+            remark = ", ".join(filter(None, [remark, "doublon"]))
+        notes.append([r.student_id, r.name, r.firstname, title, r.note, remark])
+        notes.cell(row=notes.max_row, column=5).number_format = "0.00"
+    _widths(notes, {1: 13, 2: 24, 3: 20, 4: 28, 5: 8, 6: 34})
+    notes.freeze_panes = "A2"
+    notes.auto_filter.ref = notes.dimensions
+    for title, project, rows in sheets:
+        ws = wb.create_sheet(title)
+        questions = _questions(project)
+        _answers_sheet(ws, rows, questions)
+        ws.append([])
+        for line in _key_lines(project, rows, questions):
+            ws.append(["Corrigé", "", "", *line])
+            for cell in ws[ws.max_row]:
+                cell.font = Font(bold=True)
+                cell.alignment = Alignment(horizontal="center")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def export_results(project: Project, pages: list[scanner.ScannedPage], min0: bool = False) -> bytes:
     """Classeur Excel (.xlsx) des résultats : feuilles Notes, Réponses et Corrigé."""
     rows = build_rows(project, pages, min0=min0)
@@ -178,34 +273,11 @@ def export_results(project: Project, pages: list[scanner.ScannedPage], min0: boo
 
     answers = wb.create_sheet("Réponses")
     titles = [f"Q{n}" for n in range(1, len(questions) + 1)]
-    _header(answers, ["N° étudiant", "Nom", "Prénom", "Variante", *titles, "Note"])
-    for n, (_e, _q, title) in enumerate(questions):
-        answers.cell(row=1, column=5 + n).comment = Comment(title, "QCM-Papier")
-    for r in rows:
-        answers.append([r.student_id, r.name, r.firstname, r.variant, *(v for v, _ in r.answers), r.note])
-        line = answers.max_row
-        for n, (_v, style) in enumerate(r.answers):
-            cell = answers.cell(row=line, column=5 + n)
-            cell.alignment = Alignment(horizontal="center")
-            if style:
-                cell.fill = _FILLS[style]
-        answers.cell(row=line, column=5 + len(questions)).number_format = "0.00"
-    _widths(answers, {1: 13, 2: 22, 3: 18, 4: 9, **{5 + n: 7 for n in range(len(questions))}})
-    answers.freeze_panes = "E2"
-    answers.auto_filter.ref = answers.dimensions
+    _answers_sheet(answers, rows, questions)
 
     key = wb.create_sheet("Corrigé")
     _header(key, ["Variante", *titles])
-    variant_ids = sorted({r.variant for r in rows if r.variant is not None})
-    for vid in variant_ids:
-        labels = _labels(project, vid)
-        line = [vid]
-        for e, q, _ in questions:
-            question = project.structure[e].questions[q]
-            if question.manual:
-                line.append(f"/{float(question.gain):g}")
-                continue
-            line.append(_letters(labels, e, q, [c for c, ch in enumerate(question.choices) if ch.correct], False))
+    for line in _key_lines(project, rows, questions):
         key.append(line)
     key.append([])
     key.append(["Questions :"])

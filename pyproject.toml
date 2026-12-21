@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcm-papier"
-version = "0.2.0"
+version = "0.3.0"
 description = "Générateur/Correcteur de QCM papier — portage Python/GTK 4 depuis le code HTML+JS de l'Université Lyon 1"
 readme = "README.md"
 requires-python = ">=3.10"
