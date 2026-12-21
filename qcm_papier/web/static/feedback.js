@@ -20,12 +20,20 @@
   async function refreshState() {
     const state = await api("GET", "/api/feedback");
     const line = $("#feedback-advice");
-    line.className = state.loaded ? "status ok" : "status";
-    line.textContent = state.loaded
-      ? `${state.name} : ${state.questions} question(s)${state.title ? ` — ${state.title}` : ""}`
-      : "Aucun corrigé expliqué : les copies commentées donnent seulement la réponse de l'étudiant et la bonne réponse.";
+    const [first] = state.subjects;
+    const several = state.subjects.length > 1;
+    line.className = state.complete ? "status ok" : "status";
+    if (several) {
+      line.textContent = state.complete ? "Chaque sujet a son corrigé expliqué." : "Corrigé expliqué de chaque sujet :";
+    } else {
+      line.textContent = state.loaded
+        ? `Corrigé expliqué chargé : ${first.advice}`
+        : "Aucun corrigé expliqué : les copies commentées donnent seulement la réponse de l'étudiant et la bonne réponse.";
+    }
+    $("#feedback-subjects").replaceChildren(...(several ? state.subjects : []).map((s) => el("li", {},
+      `${s.name} : ${s.advice || "aucun (réponse de l'étudiant et bonne réponse seulement)"}`)));
     $("#feedback-remove").hidden = !state.loaded;
-    for (const id of ["#feedback-class", "#feedback-stats"]) $(id).disabled = !state.copies;
+    for (const id of ["#feedback-class", "#feedback-stats", "#feedback-report"]) $(id).disabled = !state.copies;
     $("#feedback-one").disabled = current < 0;
     return state;
   }
@@ -85,8 +93,8 @@
     const body = new FormData();
     body.append("file", file, file.name);
     try {
-      await api("POST", "/api/feedback/advice", body);
-      status("Corrigé expliqué chargé.", "status ok");
+      const loaded = await api("POST", "/api/feedback/advice", body);
+      status(`Corrigé expliqué chargé pour « ${loaded.subject} ».`, "status ok");
       $("#feedback-show").checked = true;
     } catch (error) {
       status(error.message, "status error");
@@ -112,6 +120,7 @@
   }
   $("#feedback-class").addEventListener("click", () => save(`/api/feedback/copies.pdf?${query()}`, "copies_commentees.pdf", "Copies commentées de la promo"));
   $("#feedback-one").addEventListener("click", () => save(`/api/feedback/copies.pdf?${query()}&index=${current}`, "copie_commentee.pdf", "Copie commentée"));
+  $("#feedback-report").addEventListener("click", () => save(`/api/feedback/report.pdf?${query()}`, "dossier_correction.pdf", "Dossier complet"));
   $("#feedback-stats").addEventListener("click", () => save("/api/feedback/statistics.pdf", "statistiques.pdf", "Statistiques des réponses"));
 
   window.QCMFeedback = { options };

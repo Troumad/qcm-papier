@@ -9,7 +9,9 @@ Trois documents PDF sont produits à partir des copies corrigées :
   suite, avec un signet par étudiant ;
 * les **statistiques** pour l'enseignant : pour chaque question, la part de
   réponses justes, en partie justes, fausses et vides, et la part de chaque
-  proposition.
+  proposition ;
+* le **dossier complet** : pour chaque sujet, ses statistiques, le sujet
+  corrigé et les copies commentées, en un seul PDF.
 
 Corrigé expliqué
 ----------------
@@ -24,6 +26,8 @@ PDF, origine en haut à gauche de la page ::
                     "page": 0, "cadre": [x0, y0, x1, y1],
                     "choix": {"A": [x0, y0, x1, y1]},   facultatif : lettre de chaque proposition
                     "reponse": "A",          facultatif : bonnes réponses, pour vérifier le projet
+                    "banque": "E01-003",     facultatif : identifiant de la question dans la banque ; une même
+                                             question posée dans plusieurs sujets est alors regroupée
                     "explication": "…"}]}    facultatif
 
 L'application « QCM Python » produit ce fichier (``*_corrige_etudiants.pdf``).
@@ -92,6 +96,7 @@ class AdviceQuestion:
     choices: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     answer: str = ""
     explanation: str = ""
+    bank: str = ""
 
 
 @dataclass
@@ -138,6 +143,7 @@ def load_advice(data: bytes) -> Advice:
                     choices={str(k): _rect(v) for k, v in (item.get("choix") or {}).items()},
                     answer=str(item.get("reponse") or ""),
                     explanation=str(item.get("explication") or ""),
+                    bank=str(item.get("banque") or ""),
                 )
                 if not 0 <= question.page < doc.page_count:
                     raise ValueError(f"page {question.page + 1} absente du PDF")
@@ -591,6 +597,118 @@ def question_statistics(project: Project, pages: list[scanner.ScannedPage]) -> l
     return result
 
 
+@dataclass
+class BankStats:
+    """Une question de la banque sur toute la promo : où elle a été posée, et les réponses."""
+
+    bank: str
+    # (n° du sujet, nom de la question dans ce sujet, statistiques dans ce sujet), dans l'ordre des sujets.
+    asked: list[tuple[int, str, QuestionStats]] = field(default_factory=list)
+
+    def total(self, name: str) -> int:
+        return sum(getattr(item, name) for _n, _title, item in self.asked)
+
+
+def promo_statistics(packets: list[Packet]) -> tuple[list[BankStats], list[BankStats]]:
+    """Statistiques de la promo, question de banque par question de banque.
+
+    ``packets`` : tous les sujets, dans leur ordre (le n° de sujet est leur rang, à partir de 1). Renvoie
+    les questions identifiées par la banque, rangées par identifiant, puis celles des sujets sans
+    identifiant (corrigé expliqué absent ou sans banque), chacune seule dans son sujet.
+    """
+    known: dict[str, BankStats] = {}
+    others: list[BankStats] = []
+    for number, packet in enumerate(packets, 1):
+        if not any(is_read(page) for page in packet.pages):
+            continue
+        for item in question_statistics(packet.project, packet.pages):
+            if item.manual:
+                continue
+            advice = packet.advice.questions.get((item.e, item.q)) if packet.advice else None
+            if advice is not None and advice.bank:
+                known.setdefault(advice.bank, BankStats(advice.bank)).asked.append((number, item.title, item))
+            else:
+                others.append(BankStats("", [(number, item.title, item)]))
+    return [known[key] for key in sorted(known)], others
+
+
+def _promo_table(writer: _Writer, packets: list[Packet]) -> None:
+    """Toutes les questions posées à la promo, rangées par numéro de banque."""
+    known, others = promo_statistics(packets)
+    numbers = [n for n, p in enumerate(packets, 1) if any(is_read(page) for page in p.pages)]
+    page = writer.new_page()
+    _text(page, MARGIN, writer.y + 14, "Statistiques de la promo, par question de la banque", 16, bold=True)
+    writer.y += 26
+    for n in numbers:
+        packet = packets[n - 1]
+        count = sum(1 for p in packet.pages if is_read(p))
+        _text(writer.page, MARGIN, writer.y + 9, _fit(f"S{n} : {packet.title} ({count} copies)", WIDTH, 9), 9)
+        writer.y += 12
+    shared = sum(1 for item in known if len(item.asked) > 1)
+    line = f"{len(known) + len(others)} questions posées, dont {shared} dans plusieurs sujets."
+    if others:
+        line += f" {len(others)} sans numéro de banque (sujet sans corrigé expliqué), en fin de tableau."
+    _text(writer.page, MARGIN, writer.y + 11, line, 9, color=GREY)
+    writer.y += 18
+
+    x_bank, x_refs, x_bar = MARGIN, MARGIN + 54, MARGIN + 176
+    bar_w = 58.0
+    x_count = x_bar + bar_w + 5
+    x_detail = x_count + 70
+    x_wrong, x_empty = MARGIN + WIDTH - 34, MARGIN + WIDTH
+    row = 12.4
+
+    def header() -> None:
+        page = writer.room(row * 3)
+        y = writer.y + 9
+        _text(page, x_bank, y, "Banque", 8, True)
+        _text(page, x_refs, y, "Sujet et n° de la question", 8, True)
+        _text(page, x_bar, y, "Réponses justes sur la promo", 8, True)
+        _text(page, x_detail, y, "Par sujet (justes / copies)", 8, True)
+        _text_right(page, x_wrong, y, "Faux", 8, True)
+        _text_right(page, x_empty, y, "Vide", 8, True)
+        page.draw_line((MARGIN, y + 4), (MARGIN + WIDTH, y + 4), color=BLACK, width=0.6)
+        writer.y = y + 7
+
+    header()
+    for item in [*known, *others]:
+        if writer.y + row > BOTTOM:
+            writer.new_page()
+            header()
+        page, y = writer.page, writer.y
+        base = y + 9
+        right, count = item.total("right"), item.total("count")
+        weak = bool(count) and right / count < 0.5
+        if weak:
+            page.draw_rect(pymupdf.Rect(MARGIN, y, MARGIN + WIDTH, y + row - 1), color=None, fill=(1.0, 0.95, 0.93))
+        _text(page, x_bank, base, _fit(item.bank or "-", 50, 8.5, True), 8.5, True)
+        refs = " ; ".join(f"S{n}-{title}" for n, title, _stats in item.asked)
+        _text(page, x_refs, base, _fit(refs, x_bar - x_refs - 6, 8.5), 8.5)
+        _bar(page, x_bar, y + 2.2, bar_w, 7.5, right / count if count else 0, RED if weak else GREEN)
+        _text(page, x_count, base, f"{right} / {count}", 8.5, True)
+        _text(page, x_count + 36, base, _pct(right, count), 8.5, color=GREY)
+        detail = "   ".join(f"S{n} : {stats.right}/{stats.count}" for n, _title, stats in item.asked)
+        _text(page, x_detail, base, _fit(detail, x_wrong - 30 - x_detail, 8.5), 8.5)
+        _text_right(page, x_wrong, base, _pct(item.total("wrong") + item.total("partial"), count), 8.5)
+        _text_right(page, x_empty, base, _pct(item.total("empty"), count), 8.5)
+        page.draw_line((MARGIN, y + row - 0.5), (MARGIN + WIDTH, y + row - 0.5), color=(0.85, 0.85, 0.85), width=0.3)
+        writer.y = y + row
+    page = writer.room(24)
+    _text(
+        page,
+        MARGIN,
+        writer.y + 11,
+        "« 10 / 24 » : 10 copies ont entièrement juste sur les 24 qui ont eu la question. Faux : réponses fausses "
+        "ou en partie justes.",
+        7.5,
+        color=GREY,
+    )
+    _text(
+        page, MARGIN, writer.y + 20, "En rouge : questions réussies par moins de la moitié des copies.", 7.5, color=GREY
+    )
+    writer.y += 26
+
+
 def _bar(page, x: float, y: float, w: float, h: float, share: float, color) -> None:
     page.draw_rect(pymupdf.Rect(x, y, x + w, y + h), color=None, fill=(0.93, 0.93, 0.93))
     if share > 0:
@@ -781,6 +899,10 @@ def statistics_pdf(packets: list[Packet], details: bool = True) -> bytes:
     toc = []
     advice_docs = []
     try:
+        if len(useful) > 1:
+            # Plusieurs sujets : d'abord la promo entière, question de banque par question de banque.
+            _promo_table(_Writer(doc, "Statistiques de la promo - document enseignant"), packets)
+            toc.append([1, "Promo : questions de la banque", 1])
         for packet in useful:
             writer = _Writer(doc, f"Statistiques des réponses - {packet.title} - document enseignant")
             page = writer.new_page()
@@ -802,3 +924,40 @@ def statistics_pdf(packets: list[Packet], details: bool = True) -> bytes:
         doc.close()
         for advice_doc in advice_docs:
             advice_doc.close()
+
+
+def report_pdf(packets: list[Packet], scope: str = "errors", show_marks: bool = True) -> bytes:
+    """Dossier complet de la correction, en un seul PDF.
+
+    Pour chaque sujet : les statistiques des réponses, le sujet corrigé (le corrigé expliqué en
+    entier, s'il est chargé), puis la copie commentée de chaque étudiant. Les signets suivent ce plan.
+    """
+    useful = [p for p in packets if any(is_read(page) for page in p.pages)]
+    if not useful:
+        raise ValueError("Aucune copie corrigée : rien à mettre dans le dossier.")
+    doc = pymupdf.open()
+    toc: list[list] = []
+    try:
+        if len(useful) > 1:
+            # La promo entière d'abord : toutes les questions posées, par numéro de banque.
+            _promo_table(_Writer(doc, "Statistiques de la promo - document enseignant"), packets)
+            toc.append([1, "Promo : questions de la banque", 1])
+        for packet in useful:
+            toc.append([1, packet.title, doc.page_count + 1])
+            parts = [("Statistiques des réponses", statistics_pdf([packet]), False)]
+            if packet.advice is not None:
+                parts.append(("Sujet corrigé", packet.advice.pdf, False))
+            parts.append(("Copies commentées", copies_pdf([packet], scope=scope, show_marks=show_marks), True))
+            for title, data, keep_toc in parts:
+                start = doc.page_count
+                toc.append([2, title, start + 1])
+                with pymupdf.open(stream=data, filetype="pdf") as part:
+                    inner = part.get_toc() if keep_toc else []
+                    if keep_toc and not inner:  # une seule copie : pas de signets dans le PDF des copies
+                        inner = [[1, student_label(next(p for p in packet.pages if is_read(p))), 1]]
+                    doc.insert_pdf(part)
+                toc += [[3, label, start + number] for _level, label, number, *_rest in inner]
+        doc.set_toc(toc)
+        return doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()

@@ -7,8 +7,6 @@
   const { $, api, guard, el, showTab } = window.QCM;
   const dialog = $("#dlg-mail");
   let target = null; // index de page pour un envoi individuel, sinon null
-  let promo = false; // copies de la promo corrigée (plusieurs sujets) au lieu de celles du projet
-  const base = () => (promo ? "/api/promo/mail" : "/api/mail");
 
   // Sans note, pas de décompte ; la copie commentée seule a une étendue à choisir.
   function syncOptions() {
@@ -52,7 +50,7 @@
   function poll() {
     clearTimeout(pollTimer);
     pollTimer = setTimeout(() => guard(async () => {
-      const state = await api("GET", base());
+      const state = await api("GET", "/api/mail");
       if (state.running) {
         status(`${state.job.message || "Connexion au serveur SMTP…"}`);
         $("#mail-skip").hidden = !state.retrying;
@@ -65,25 +63,22 @@
     }), 400);
   }
 
-  async function open(index = null, { promo: forPromo = false, scope = null, marks = null } = {}) {
+  async function open(index = null) {
     target = index;
-    promo = forPromo;
-    const [state, results] = await Promise.all([api("GET", base()), api("GET", "/api/correction")]);
+    const [state, results] = await Promise.all([api("GET", "/api/mail"), api("GET", "/api/correction")]);
     const page = index === null ? null : results.results.find((r) => r.index === index);
     if (index === null && !state.total) {
       throw new Error("Aucune adresse : chargez la table étudiants (levée d'anonymat) puis corrigez.");
     }
     const shared = window.QCMFeedback ? window.QCMFeedback.options() : { scope: "errors", marks: true };
-    // Promo : la copie commentée est la seule pièce jointe (les sujets diffèrent d'un étudiant à l'autre).
-    $("#mail-commented").checked = promo || Boolean(state.advice);
-    $("#mail-commented").disabled = promo;
-    $("#mail-scope").value = scope || shared.scope;
-    $("#mail-marks").checked = marks === null ? shared.marks : marks;
+    $("#mail-commented").checked = Boolean(state.advice);
+    $("#mail-scope").value = shared.scope;
+    $("#mail-marks").checked = shared.marks;
     $("#mail-breakdown").checked = $("#mail-marks").checked;
     syncOptions();
     $("#mail-title").textContent = page
       ? `Envoyer la copie de ${page.student || page.email || "l'étudiant non identifié"}`
-      : promo ? "Envoyer les copies commentées de la promo" : "Envoyer les copies par mail";
+      : "Envoyer les copies par mail";
     $("#mail-summary").textContent = page
       ? `Copie : ${page.file}${page.note === null ? "" : ` — note ${page.note}/${page.total}`}`
       : `${state.recipients} destinataire(s), ${state.pages} copie(s) corrigée(s). `
@@ -139,7 +134,7 @@
     status("Connexion au serveur SMTP…");
     setRunning(true);
     try {
-      await api("POST", `${base()}/send`, body);
+      await api("POST", "/api/mail/send", body);
     } catch (error) {
       setRunning(false);
       status(error.message, "status error");
@@ -162,5 +157,5 @@
   dialog.addEventListener("cancel", (event) => { if (running) event.preventDefault(); });
 
   $("#btn-mail").addEventListener("click", () => guard(() => open(null)));
-  window.QCMMail = { open: (index, options) => guard(() => open(index, options)) };
+  window.QCMMail = { open: (index) => guard(() => open(index)) };
 })();

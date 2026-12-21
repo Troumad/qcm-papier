@@ -105,10 +105,13 @@
     $("#result-count").textContent = `${visible.length} / ${state.results.length} page(s)`;
     $("#btn-next-issue").disabled = window.QCMReview.nextIssue(state.results, current) === null;
     if (!visible.some((row) => row.index === current)) current = visible[0]?.index ?? -1;
+    // Colonne Sujet : seulement quand plusieurs devoirs sont chargés.
+    $("#results").classList.toggle("multi", state.results.some((r) => r.subject));
     const body = $("#results tbody");
     body.replaceChildren(...sortedResults().map((r) => {
       const row = el("tr", { onclick: () => showPage(r.index), ondblclick: () => openViewer(r.index) },
         el("td", {}, r.file),
+        el("td", { class: "col-subject" }, r.subject || ""),
         el("td", {}, r.variant ?? ""),
         el("td", {}, r.student),
         el("td", {}, r.note === null ? "" : r.note.toFixed(2)),
@@ -319,26 +322,52 @@
       `${recap.duplicates} numéro(s) étudiant en doublon. ` +
       (exportTarget() === "scodoc"
         ? "Seules les notes correspondant à une ligne du tableur seront exportées ; pour un doublon, la première note est conservée."
-        : "Toutes les copies sont exportées ; les anomalies sont signalées dans la colonne Remarque.");
+        : exportTarget().startsWith("pdf")
+          ? "Le PDF reprend toutes les copies lues ; une copie non identifiée y figure sous son n° étudiant, ou sans nom."
+          : "Toutes les copies sont exportées ; les anomalies sont signalées dans la colonne Remarque.");
     $("#export-review-label").hidden = !(recap.review || recap.duplicates);
     return Boolean(recap.review || recap.duplicates);
   }
   const exportTarget = () => document.querySelector('input[name="export-target"]:checked').value;
   document.querySelectorAll('input[name="export-target"]').forEach((radio) => radio.addEventListener("change", () => {
-    const scodocTarget = exportTarget() === "scodoc";
-    $("#export-scodoc").hidden = !scodocTarget;
-    $("#export-excel").hidden = scodocTarget;
-    if (scodocTarget) loadScodocImages($("#dlg-export"));
+    showExportTarget();
     $("#export-status").textContent = "";
     exportSummary();
   }));
+  // Documents PDF : ce que chacun contient, et l'adresse qui le produit.
+  const PDF_EXPORTS = {
+    "pdf-report": ["/api/feedback/report.pdf", "dossier_correction.pdf", true,
+      "Un seul PDF, avec des signets. Pour chaque sujet : les statistiques des réponses (part de réponses justes, part de chaque proposition, répartition des notes), le sujet corrigé, puis la copie de chaque étudiant suivie de ses erreurs expliquées."],
+    "pdf-stats": ["/api/feedback/statistics.pdf", "statistiques.pdf", false,
+      "Pour chaque sujet : notes (moyenne, médiane, répartition), puis pour chaque question la part de réponses justes, en partie justes, fausses et vides, et la part de chaque proposition."],
+    "pdf-copies": ["/api/feedback/copies.pdf", "copies_commentees.pdf", true,
+      "La copie scannée de chaque étudiant, suivie de ses réponses question par question et, avec le corrigé expliqué, de l'énoncé corrigé et de son explication."],
+  };
+  function showExportTarget() {
+    const target = exportTarget();
+    const pdf = PDF_EXPORTS[target];
+    $("#export-scodoc").hidden = target !== "scodoc";
+    $("#export-excel").hidden = target !== "excel";
+    $("#export-pdf").hidden = !pdf;
+    $("#export-min0-label").hidden = Boolean(pdf);
+    if (target === "scodoc") loadScodocImages($("#dlg-export"));
+    if (!pdf) return;
+    $("#export-pdf-text").textContent = pdf[3];
+    $("#export-pdf-options").hidden = !pdf[2];
+    guard(async () => {
+      const feedback = await api("GET", "/api/feedback");
+      const missing = feedback.subjects.filter((s) => !s.advice).map((s) => s.name);
+      $("#export-pdf-advice").textContent = !missing.length ? "Corrigé expliqué chargé pour chaque sujet."
+        : `Sans corrigé expliqué pour ${feedback.subjects.length > 1 ? missing.join(", ") : "ce sujet"} : les copies donnent seulement la réponse de l'étudiant et la bonne réponse (« Copies commentées et statistiques… » pour le charger).`;
+    });
+  }
 
   $("#btn-export").addEventListener("click", () => guard(async () => {
     await refresh();
     if (!state.results.length || state.job.running) {
       toast("Aucune copie corrigée, ou correction encore en cours.", true); return;
     }
-    if (exportTarget() === "scodoc") loadScodocImages($("#dlg-export"));
+    showExportTarget();
     $("#export-status").textContent = "";
     $("#export-reviewed").checked = false;
     reviewedResults = JSON.stringify(state.results);
@@ -358,6 +387,18 @@
     }
     if (exportSummary() && !$("#export-reviewed").checked) {
       status.textContent = "Vérifiez les anomalies puis cochez la confirmation."; return;
+    }
+    const pdf = PDF_EXPORTS[exportTarget()];
+    if (pdf) {
+      status.className = "status";
+      status.textContent = "Préparation du PDF…";
+      const query = pdf[2] ? `?scope=${$("#export-scope").value}&marks=${$("#export-marks").checked}` : "";
+      const response = await fetch(pdf[0] + query);
+      if (!response.ok) throw new Error((await response.json()).detail);
+      if (!(await window.QCMSave.deliver(response, pdf[1]))) { status.textContent = ""; return; }
+      status.className = "status ok";
+      status.textContent = "PDF enregistré.";
+      return;
     }
     if (exportTarget() === "excel") {
       const min0 = $("#export-min0").checked;
@@ -525,8 +566,14 @@
   $("#v-next").addEventListener("click", () => guard(async () => { await loadViewer(adjacent(viewer.index, 1)); showPage(viewer.index); }));
   // Code-barres illisible : la variante saisie relit les cases, le n° étudiant et la note.
   $("#v-apply-student").addEventListener("click", () => guard(async () => {
-    await api("POST", `/api/pages/${viewer.index}/student`, { student_id: $("#v-student-id").value });
+    const info = await api("POST", `/api/pages/${viewer.index}/student`, { student_id: $("#v-student-id").value });
     await afterPageChange(viewer.index);
+    // Numéro enregistré mais inconnu de la table : la copie reste « non identifiée » à l'export.
+    if (info.students && !info.identified) {
+      toast(`Le n° ${info.student_id} n'est pas dans la table étudiants (${info.students} étudiants) : la copie reste non identifiée. Vérifiez le numéro.`, true);
+    } else if (!info.students) {
+      toast(`N° ${info.student_id} enregistré. Table étudiants non chargée : le nom viendra avec la levée d'anonymat.`);
+    }
   }));
   $("#v-apply-variant").addEventListener("click", () => guard(async () => {
     await api("POST", `/api/pages/${viewer.index}/variant`, { variant_id: $("#v-variant-id").value });

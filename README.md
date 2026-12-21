@@ -566,29 +566,63 @@ Onglet **Correction** → **Copies commentées et statistiques…** :
   justes, en partie justes, fausses et vides et la part de chaque
   proposition ; avec un corrigé expliqué, le détail question par question.
 
+Ces documents sont aussi dans **Exporter les résultats…**, avec le **dossier
+complet en PDF** : pour chaque sujet, les statistiques des réponses, le sujet
+corrigé (le corrigé expliqué en entier), puis la copie commentée de chaque
+étudiant, avec des signets.
+
+**N° étudiant saisi à la main.** Dans la visionneuse, le numéro s'écrit
+`p1234567`, `1234567` ou comme le NIP à 8 chiffres : il est ramené à la forme
+de la table étudiants. S'il n'y figure pas, un message le dit : la copie
+reste « non identifiée » dans le récapitulatif d'export.
+
 **Devoirs.** Un devoir est le dossier d'un sujet : son projet (`.json` avec
 variantes), son corrigé expliqué et un sous-dossier `scans/` avec les copies.
-Onglet **Fichier** → **Ouvrir un devoir…** charge le projet, les copies et
-le corrigé d'un coup ; il reste à lancer la correction.
+Onglet **Fichier** :
 
-**Promo : plusieurs sujets.** Onglet **Fichier** → **Ajouter un devoir à la
-promo…** (ou onglet Correction → **Corriger une promo…**) corrige le devoir
-choisi et l'ajoute à la promo, sans toucher au projet ouvert. On peut aussi
-donner un dossier qui contient plusieurs devoirs, ou des fichiers en vrac :
-chaque copie est rendue au sujet dont elle porte le code-barres, chaque
-corrigé au sujet dont il a les bonnes réponses. La promo donne ensuite :
+- **Ouvrir un devoir…** remplace le projet ouvert : le projet, les copies et
+  le corrigé expliqué sont chargés d'un coup. Le dossier peut contenir
+  plusieurs devoirs (toute une série de QCM Python).
+- **Ajouter un devoir…** ajoute un sujet à ceux déjà chargés (bouton aussi
+  présent dans l'onglet Correction).
 
-- les copies commentées de tous les étudiants en un seul PDF ;
-- les statistiques des réponses, sujet par sujet ;
-- les notes dans un classeur Excel : feuille **Notes** (tous les étudiants,
+**Promo : plusieurs sujets.** Tous les sujets chargés se corrigent ensemble
+dans l'onglet **Correction**, avec ses outils habituels (visionneuse,
+alignement manuel, cases à la souris, n° étudiant, levée d'anonymat, mails).
+« Lancer la correction » rend chaque copie au sujet dont elle porte le
+code-barres : inutile de dire quel scan va avec quel projet. Une colonne
+**Sujet** apparaît dans le tableau. Corriger de nouveau ne touche que les
+fichiers cochés : un devoir ajouté après coup ne refait pas les autres.
+Avec plusieurs sujets :
+
+- les copies commentées de tous les étudiants tiennent dans un seul PDF, et
+  les statistiques des réponses sont données sujet par sujet ;
+- **Exporter les résultats** écrit la feuille **Notes** (tous les étudiants,
   avec leur sujet) et **un onglet par sujet** pour les réponses, puisque les
   questions diffèrent d'un sujet à l'autre ;
-- l'envoi à chaque étudiant de sa copie commentée, avec ou sans note.
+- chaque étudiant reçoit par mail la copie commentée de son sujet ;
+- **Sauvegarder** emporte tous les sujets et leurs corrigés expliqués.
 
-La levée d'anonymat est celle de l'onglet Correction (table étudiants Scodoc).
-La promo n'est pas enregistrée : elle se refait en rajoutant ses devoirs. Les
-identifiants de variantes doivent différer d'un sujet à l'autre (QCM Python
-s'en charge dans une même série).
+**Statistiques de la promo.** Avec plusieurs sujets, les statistiques (et le
+dossier complet) commencent par un tableau de **toutes les questions posées
+à la promo, rangées par numéro de banque**. Une question posée dans plusieurs
+sujets n'y figure qu'une fois, avec son numéro dans chaque sujet, le total
+des réponses justes et le détail par sujet :
+`E01-004  S2-Q2 ; S3-Q2  7 / 14  S2 : 5/11  S3 : 2/3`. Le numéro de banque
+vient du corrigé expliqué (champ `banque`) ; les questions d'un sujet sans
+corrigé expliqué restent seules, en fin de tableau.
+
+Avec plusieurs sujets, les onglets Informations, En-tête et pied de page,
+Structure et Génération reçoivent **un sous-onglet par sujet** : on y choisit
+le sujet affiché, sans toucher à la correction. « Enregistrer » enregistre le
+sujet affiché. Les questions à réponse libre se notent sujet par sujet (la
+liste des questions porte le nom du sujet).
+
+Deux sujets peuvent porter les **mêmes numéros de variante** : chaque fichier
+de copies retient le devoir avec lequel il est arrivé (son dossier `scans/`)
+et ce sujet est essayé d'abord. Pour une copie chargée à part, ou rangée dans
+le mauvais devoir, la visionneuse accepte « sujet:variante » dans le champ
+Variante (par exemple `2:3416` pour le sujet n° 2).
 
 #### Alignement manuel des repères
 

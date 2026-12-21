@@ -76,6 +76,7 @@ function showTab(name) {
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll("section.tab").forEach((s) => { s.hidden = s.id !== `tab-${name}`; });
   (tabListeners[name] || []).forEach((listener) => listener());
+  document.dispatchEvent(new CustomEvent("qcm:tab", { detail: { name } }));
 }
 function onTab(name, listener) { (tabListeners[name] ||= []).push(listener); }
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -485,5 +486,7 @@ onTab("help", () => guard(async () => {
 bindSettingsForm($("#info-form"));
 bindSettingsForm($("#gen-form"));
 bindSettingsForm($("#hf-form"));
-window.QCM = { $, api, guard, toast, download, el, onTab, showTab, applyProject, get project() { return project; } };
+// Un autre sujet s'affiche : la sélection de l'onglet Structure ne désigne plus rien.
+function clearSelection() { selected = null; }
+window.QCM = { $, api, guard, toast, download, el, onTab, showTab, applyProject, clearSelection, get project() { return project; } };
 guard(async () => applyProject(await api("GET", "/api/project")));

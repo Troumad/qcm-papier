@@ -51,7 +51,9 @@ def make_subject(folder: Path, variant: int, correct: int = 0, name: str = "QCM"
     return path, scan
 
 
-def make_advice(folder: Path, project: model.Project, name: str = "corrige_etudiants.pdf") -> Path:
+def make_advice(
+    folder: Path, project: model.Project, name: str = "corrige_etudiants.pdf", bank: list[str] | None = None
+) -> Path:
     """Corrigé expliqué minimal : un cadre par question, repères en pièce jointe."""
     doc = pymupdf.open()
     page = doc.new_page()
@@ -67,9 +69,10 @@ def make_advice(folder: Path, project: model.Project, name: str = "corrige_etudi
                 page.insert_text((58, y + 32 + 14 * c), f"{choice.name}.", fontsize=10)
                 choices[choice.name] = [58, y + 23 + 14 * c, 70, y + 35 + 14 * c]
             answer = "".join(ch.name for ch in question.choices if ch.correct)
-            questions.append(
-                {"e": e, "q": q, "page": 0, "cadre": frame, "choix": choices, "reponse": answer, "explication": "Car."}
-            )
+            entry = {"e": e, "q": q, "page": 0, "cadre": frame, "choix": choices, "reponse": answer}
+            if bank:
+                entry["banque"] = bank[len(questions)]
+            questions.append(entry)
             y += 100
     content = {"format": feedback.ADVICE_FORMAT, "version": 1, "titre": "Corrigé", "questions": questions}
     doc.embfile_add(feedback.ADVICE_ATTACHMENT, json.dumps(content).encode())
@@ -157,6 +160,39 @@ def test_statistiques_par_question(tmp_path):
     assert "2 copie(s) lue(s)" in text and "100 %" in text and "Détail par question" in text
 
 
+def test_statistiques_de_promo_par_question_de_la_banque(tmp_path):
+    """Une même question de la banque posée dans deux sujets : ses réponses sont additionnées."""
+    first, scan_a = make_subject(tmp_path / "a", 42, correct=0, name="Sujet A")
+    second, scan_b = make_subject(tmp_path / "b", 43, correct=1, name="Sujet B")
+    # E01-003 est Q1 du sujet A et Q2 du sujet B ; les deux autres questions ne sont posées qu'une fois.
+    project_a, a1 = corrected(first, scan_a, {0: 0, 1: 0}, "p0000001")  # Q1 juste, Q2 juste
+    _pa, a2 = corrected(first, scan_a, {0: 1}, "p0000002")  # Q1 faux, Q2 vide
+    project_b, b1 = corrected(second, scan_b, {0: 0, 1: 1}, "p0000003")  # Q1 faux, Q2 juste
+    advice_a = feedback.load_advice(make_advice(tmp_path / "a", project_a, bank=["E01-003", "E02-001"]).read_bytes())
+    advice_b = feedback.load_advice(make_advice(tmp_path / "b", project_b, bank=["E05-007", "E01-003"]).read_bytes())
+    packets = [
+        feedback.Packet(project_a, [a1, a2], advice_a, name="Sujet A"),
+        feedback.Packet(project_b, [b1], advice_b, name="Sujet B"),
+    ]
+    known, others = feedback.promo_statistics(packets)
+    assert others == [] and [item.bank for item in known] == ["E01-003", "E02-001", "E05-007"]
+    shared = known[0]
+    assert [(n, title, stats.right, stats.count) for n, title, stats in shared.asked] == [
+        (1, "Q1", 1, 2),
+        (2, "Q2", 1, 1),
+    ]
+    assert (shared.total("right"), shared.total("count"), shared.total("wrong")) == (2, 3, 1)
+    text = pdf_text(feedback.statistics_pdf(packets))[0]
+    assert "par question de la banque" in text and "S1-Q1 ; S2-Q2" in text and "2 / 3" in text
+    assert "S1 : 1/2" in text and "S2 : 1/1" in text and "3 questions posées, dont 1 dans plusieurs sujets" in text
+    # Un sujet sans numéros de banque : ses questions restent seules, en fin de tableau.
+    packets[1].advice = None
+    known, others = feedback.promo_statistics(packets)
+    assert [item.bank for item in known] == ["E01-003", "E02-001"] and len(others) == 2
+    # Un seul sujet : pas de page de promo.
+    assert "par question de la banque" not in pdf_text(feedback.statistics_pdf(packets[:1]))[0]
+
+
 def promo_files(tmp_path) -> list[Path]:
     first, scan_a = make_subject(tmp_path / "sujet_a", 42, correct=0, name="Sujet A")
     second, scan_b = make_subject(tmp_path / "sujet_b", 43, correct=1, name="Sujet B")
@@ -165,9 +201,9 @@ def promo_files(tmp_path) -> list[Path]:
     return [first, scan_a, advice_a, tmp_path / "sujet_a" / "feuille_42.pdf", second, scan_b, advice_b]
 
 
-def test_promo_rend_chaque_copie_et_chaque_corrige_a_son_sujet(tmp_path):
+def test_fichiers_d_une_promo_ranges_par_sujet(tmp_path):
     files = promo_files(tmp_path)
-    # Rangement à plat et dans le désordre : le code-barres et les bonnes réponses suffisent.
+    # Rangement à plat et dans le désordre : les bonnes réponses suffisent à rendre chaque corrigé à son sujet.
     flat = tmp_path / "vrac"
     flat.mkdir()
     paths = []
@@ -175,37 +211,13 @@ def test_promo_rend_chaque_copie_et_chaque_corrige_a_son_sujet(tmp_path):
         target = flat / f.name
         target.write_bytes(f.read_bytes())
         paths.append(str(target))
-    result = promo.correct(paths)
-    assert [(s.title, s.advice_file, s.files, len(s.pages)) for s in result.subjects] == [
-        ("Sujet A", "a_corrige_etudiants.pdf", ["scan_42.png"], 1),
-        ("Sujet B", "b_corrige_etudiants.pdf", ["scan_43.png"], 1),
+    found, advices, scans = promo.sort_files(paths)
+    assert [(s.title, s.advice_file) for s in found.subjects] == [
+        ("Sujet A", "a_corrige_etudiants.pdf"),
+        ("Sujet B", "b_corrige_etudiants.pdf"),
     ]
-    assert result.unread == [] and [name for name, _ in result.ignored] == ["feuille_42.pdf"]
-    state = promo.summary(result)
-    assert state["copies"] == 2 and state["subjects"][0]["unidentified"] == 1
-    book = load_workbook(io.BytesIO(promo.export_notes(result)))
-    assert book.sheetnames == ["Notes", "Sujet A", "Sujet B"]
-    assert [row[3].value for row in book["Notes"].iter_rows(min_row=2)] == ["Sujet A", "Sujet B"]
-    assert book["Sujet A"]["E1"].value == "Q1" and book["Sujet B"]["A4"].value == "Corrigé"
-    assert len(pdf_text(feedback.copies_pdf(list(result.subjects)))) == 4
-    assert len(pdf_text(feedback.statistics_pdf(list(result.subjects)))) >= 2
-
-
-def test_promo_sans_projet_ou_sans_scan(tmp_path):
-    path, scan = make_subject(tmp_path, 42)
-    with pytest.raises(ValueError, match="Aucun projet"):
-        promo.correct([str(scan)])
-    # Un devoir dont les copies ne sont pas encore scannées entre dans la promo, sans copie.
-    empty = promo.correct([str(path)])
-    assert len(empty.subjects) == 1 and empty.pages == []
-    # Ajouté deux fois, rien n'est doublé ; les copies arrivent ensuite.
-    promo.extend(empty, [str(path), str(scan)])
-    promo.extend(empty, [str(path), str(scan)])
-    assert len(empty.subjects) == 1 and len(empty.pages) == 1
-    assert [reason for _f, reason in empty.ignored][-2:] == [
-        "sujet déjà dans la promo",
-        "scan déjà corrigé dans cette promo",
-    ]
+    assert len(advices) == 2 and [Path(scan).name for scan in scans] == ["scan_42.png", "scan_43.png"]
+    assert found.ignored == [("feuille_42.pdf", promo.NOT_A_SCAN)]
 
 
 @pytest.fixture
@@ -248,12 +260,13 @@ def test_interface_copies_commentees_et_mail(tmp_path, smtp):
             time.sleep(0.05)
         page = session.pages[0].page
         page.student_id, page.student_name, page.student_email = "p1234567", "DUPONT", "jean@etu.x.fr"
-        assert c.get("/api/feedback").json() == {"loaded": False, "name": "", "title": "", "questions": 0, "copies": 1}
+        state = c.get("/api/feedback").json()
+        assert (state["loaded"], state["copies"], len(state["subjects"])) == (False, 1, 1)
         # Un PDF ordinaire est refusé avec un message, le corrigé expliqué est accepté.
         refused = c.post("/api/feedback/advice", files={"file": ("f.pdf", (tmp_path / "feuille_42.pdf").read_bytes())})
         assert refused.status_code == 400 and "corrigé expliqué" in refused.json()["detail"]
         loaded = c.post("/api/feedback/advice", files={"file": ("corrige.pdf", advice.read_bytes())}).json()
-        assert loaded["loaded"] and loaded["questions"] == 2
+        assert loaded["loaded"] and loaded["complete"] and loaded["subjects"][0]["advice"] == "corrige.pdf"
         info = c.get("/api/pages/0/feedback?scope=all").json()
         assert info["pages"] == 2
         assert c.get("/api/pages/0/feedback/1?scope=all").content.startswith(b"\x89PNG")
@@ -282,77 +295,183 @@ def test_interface_copies_commentees_et_mail(tmp_path, smtp):
         assert "Note" not in "".join(pdf_text(attachment.get_content()))
 
 
-def test_interface_promo(tmp_path, smtp):
-    files = promo_files(tmp_path)
-    (tmp_path / "work").mkdir()
-    session = Session(work_dir=str(tmp_path / "work"))
-    with TestClient(create_app(session), base_url="http://127.0.0.1:8060") as c:
-        assert c.get("/api/promo").json()["loaded"] is False
-        assert c.get("/api/promo/notes.xlsx").status_code == 400
-        upload = [("files", (f"promo/{f.parent.name}/{f.name}", f.read_bytes())) for f in files]
-        assert c.post("/api/promo", files=upload).status_code == 200
-        state = wait(c, "/api/promo")
-        assert state["job"]["error"] == "" and state["loaded"] and state["copies"] == 2
-        assert [s["name"] for s in state["subjects"]] == ["Sujet A", "Sujet B"]
-        assert [s["advice"] for s in state["subjects"]] == ["a_corrige_etudiants.pdf", "b_corrige_etudiants.pdf"]
-        # La promo ne touche ni au projet ouvert ni à sa correction.
-        work = c.get("/api/work").json()
-        assert not work["project_dirty"] and not work["correction_dirty"]
-        assert len(pdf_text(c.get("/api/promo/copies.pdf?scope=all").content)) == 4
-        assert c.get("/api/promo/statistics.pdf").status_code == 200
-        book = load_workbook(io.BytesIO(c.get("/api/promo/notes.xlsx").content))
-        assert book.sheetnames == ["Notes", "Sujet A", "Sujet B"]
-        # Envoi : un mail par étudiant, sa copie commentée en pièce jointe.
-        for n, page in enumerate(session.promo.pages):
-            page.student_id, page.student_email = f"p000000{n}", f"etu{n}@etu.x.fr"
-        c.put("/api/settings/mail", json={"host": "smtp.x.fr", "port": 587, "username": "prof", "sender": "prof@x.fr"})
-        assert c.get("/api/promo/mail").json()["recipients"] == 2
-        c.post("/api/promo/mail/send", json={"password": "x"})
-        wait(c, "/api/promo/mail")
-        assert sorted(m["To"] for m in smtp) == ["etu0@etu.x.fr", "etu1@etu.x.fr"]
-        assert all(next(m.iter_attachments()).get_filename() == "copie_commentee.pdf" for m in smtp)
-        assert c.get("/api/promo").json()["mailed"] == 2
-        assert c.delete("/api/promo").json()["loaded"] is False
+def upload(group, scans="scans/"):
+    """Fichiers d'un dossier de devoirs tels que le navigateur les envoie (chemin relatif)."""
+    return [
+        ("files", (f"{f.parent.name}/{scans if f.suffix == '.png' else ''}{f.name}", f.read_bytes())) for f in group
+    ]
 
 
-def test_interface_ouvrir_un_devoir_puis_completer_la_promo(tmp_path):
+def correct_all(client):
+    assert client.post("/api/correction/start").status_code == 200
+    while client.get("/api/correction").json()["job"]["running"]:
+        time.sleep(0.05)
+    state = client.get("/api/correction").json()
+    assert state["job"]["error"] == ""
+    return state
+
+
+def test_interface_plusieurs_devoirs_dans_l_onglet_correction(tmp_path, smtp):
     files = promo_files(tmp_path)
     devoir_a = [f for f in files if f.parent.name == "sujet_a"]
     devoir_b = [f for f in files if f.parent.name == "sujet_b"]
     (tmp_path / "work").mkdir()
     session = Session(work_dir=str(tmp_path / "work"))
-
-    def upload(group, scans="scans/"):
-        return [
-            ("files", (f"{f.parent.name}/{scans if f.suffix == '.png' else ''}{f.name}", f.read_bytes())) for f in group
-        ]
-
     with TestClient(create_app(session), base_url="http://127.0.0.1:8060") as c:
         # Ouvrir un devoir remplit le projet, les copies et le corrigé expliqué.
         opened = c.post("/api/devoir/open", files=upload(devoir_a))
         assert opened.status_code == 200, opened.text
-        assert opened.json()["devoir"] == {
-            "project": "sujet_42.json",
-            "copies": 1,
-            "advice": "a_corrige_etudiants.pdf",
-            "ignored": [{"file": "feuille_42.pdf", "reason": opened.json()["devoir"]["ignored"][0]["reason"]}],
-        }
+        devoir = opened.json()["devoir"]
+        assert (devoir["replaced"], devoir["projects"], devoir["copies"], devoir["advices"]) == (
+            True,
+            ["sujet_42.json"],
+            1,
+            1,
+        )
         assert opened.json()["variants"] == ["42"]
         state = c.get("/api/correction").json()
         assert [copy["name"] for copy in state["copies"]] == ["scan_42.png"] and state["results"] == []
-        assert c.get("/api/feedback").json()["loaded"]
         work = c.get("/api/work").json()
         assert not work["project_dirty"] and not work["correction_dirty"]
-        c.post("/api/correction/start")
+        results = correct_all(c)["results"]
+        assert len(results) == 1 and results[0]["subject"] == ""  # un seul sujet : pas de colonne Sujet
+        # Ajouter le deuxième devoir : son sujet, ses copies et son corrigé rejoignent l'onglet Correction.
+        added = c.post("/api/devoir/add", files=upload(devoir_b)).json()["devoir"]
+        assert (added["replaced"], added["projects"], added["copies"]) == (False, ["sujet_43.json"], 1)
+        assert [(s["name"], s["advice"], s["open"]) for s in added["subjects"]] == [
+            ("Sujet A", "a_corrige_etudiants.pdf", True),
+            ("Sujet B", "b_corrige_etudiants.pdf", False),
+        ]
+        assert c.get("/api/work").json()["correction_dirty"]
+        # Ajouté deux fois, rien n'est doublé.
+        again = c.post("/api/devoir/add", files=upload(devoir_b)).json()["devoir"]
+        assert (again["projects"], again["already"], again["copies"]) == ([], ["sujet_43.json"], 0)
+        # Seul le nouveau fichier est coché : la première copie garde sa correction.
+        results = correct_all(c)["results"]
+        assert sorted((r["file"], r["subject"], r["variant"]) for r in results) == [
+            ("scan_42.png", "Sujet A", 42),
+            ("scan_43.png", "Sujet B", 43),
+        ]
+        # Les outils de l'onglet travaillent avec le sujet de chaque page.
+        b = next(r["index"] for r in results if r["subject"] == "Sujet B")
+        boxes = c.get(f"/api/pages/{b}/boxes").json()["boxes"]
+        right = next(box for box in boxes if (box["e"], box["q"], box["c"]) == (0, 0, 1))
+        toggled = c.post(f"/api/pages/{b}/boxes", json={"e": 0, "q": 0, "c": 1}).json()
+        assert (
+            right and toggled["checked"] and toggled["note"] > results[b]["note"]
+        )  # B est la bonne réponse du sujet B
+        assert c.post(f"/api/pages/{b}/student", json={"student_id": "p0000002"}).json()["subject"] == "Sujet B"
+        # Le numéro se saisit sans le « p », en majuscule ou avec des espaces : même étudiant.
+        for typed in ("0000002", "P0000002", " p 000 0002 ", "10000002"):
+            assert c.post(f"/api/pages/{b}/student", json={"student_id": typed}).json()["student_id"] == "p0000002"
+        # Documents : un PDF pour tous, statistiques par sujet, classeur à un onglet par sujet.
+        assert len(pdf_text(c.get("/api/feedback/copies.pdf?scope=all").content)) == 4
+        stats = "".join(pdf_text(c.get("/api/feedback/statistics.pdf").content))
+        assert "Sujet A" in stats and "Sujet B" in stats
+        # Dossier complet : par sujet, statistiques, sujet corrigé puis copies commentées, avec signets.
+        report = c.get("/api/feedback/report.pdf")
+        assert "dossier_correction_promo.pdf" in report.headers["content-disposition"]
+        with pymupdf.open(stream=report.content, filetype="pdf") as doc:
+            plan = [(level, title) for level, title, _page in doc.get_toc()]
+        assert [title for level, title in plan if level == 1] == [
+            "Promo : questions de la banque",
+            "Sujet A",
+            "Sujet B",
+        ]
+        assert [title for level, title in plan if level == 2][:3] == [
+            "Statistiques des réponses",
+            "Sujet corrigé",
+            "Copies commentées",
+        ]
+        assert sum(1 for level, _title in plan if level == 3) == 2  # une copie par sujet
+        exported = c.get("/api/results/export")
+        assert "resultats_promo.xlsx" in exported.headers["content-disposition"]
+        assert load_workbook(io.BytesIO(exported.content)).sheetnames == ["Notes", "Sujet A", "Sujet B"]
+        # Mail : chaque étudiant reçoit la copie commentée de son sujet.
+        for n, marked in enumerate(session.pages):
+            marked.page.student_id, marked.page.student_email = f"p000000{n}", f"etu{n}@etu.x.fr"
+        c.put("/api/settings/mail", json={"host": "smtp.x.fr", "port": 587, "username": "prof", "sender": "prof@x.fr"})
+        c.post("/api/mail/send", json={"password": "x", "commented": True})
+        wait(c, "/api/mail")
+        assert sorted(m["To"] for m in smtp) == ["etu0@etu.x.fr", "etu1@etu.x.fr"]
+        texts = {m["To"]: "".join(pdf_text(next(m.iter_attachments()).get_content())) for m in smtp}
+        assert all("Sujet A" in t or "Sujet B" in t for t in texts.values()) and len(set(texts.values())) == 2
+        # La sauvegarde emporte les devoirs ajoutés ; à la reprise chaque page retrouve son sujet.
+        saved = c.get("/api/state/save").content
+        c.post("/api/project/new")
+        assert len(c.get("/api/devoirs").json()["subjects"]) == 1
+        c.post("/api/state/load", files={"file": ("correction.zip", saved)})
         while c.get("/api/correction").json()["job"]["running"]:
             time.sleep(0.05)
-        assert len(c.get("/api/correction").json()["results"]) == 1
-        # Un dossier à plusieurs sujets n'est pas un devoir.
-        refused = c.post("/api/devoir/open", files=upload(devoir_a + devoir_b))
-        assert refused.status_code == 400 and "2 sujets" in refused.json()["detail"]
-        # La promo se complète devoir après devoir.
-        c.post("/api/promo", files=upload(devoir_a))
-        assert [s["name"] for s in wait(c, "/api/promo")["subjects"]] == ["Sujet A"]
-        c.post("/api/promo", files=upload(devoir_b))
-        state = wait(c, "/api/promo")
-        assert [(s["name"], s["copies"]) for s in state["subjects"]] == [("Sujet A", 1), ("Sujet B", 1)]
+        assert [(s["name"], bool(s["advice"]), s["copies"]) for s in c.get("/api/devoirs").json()["subjects"]] == [
+            ("Sujet A", True, 1),
+            ("Sujet B", True, 1),
+        ]
+        assert sorted(r["subject"] for r in c.get("/api/correction").json()["results"]) == ["Sujet A", "Sujet B"]
+
+
+def test_interface_ouvrir_un_dossier_a_plusieurs_devoirs(tmp_path):
+    files = promo_files(tmp_path)
+    (tmp_path / "work").mkdir()
+    session = Session(work_dir=str(tmp_path / "work"))
+    with TestClient(create_app(session), base_url="http://127.0.0.1:8060") as c:
+        opened = c.post("/api/devoir/open", files=upload(files))
+        assert opened.status_code == 200, opened.text
+        devoir = opened.json()["devoir"]
+        assert (devoir["projects"], devoir["copies"], devoir["advices"]) == (["sujet_42.json", "sujet_43.json"], 2, 2)
+        results = correct_all(c)["results"]
+        assert sorted((r["subject"], r["variant"]) for r in results) == [("Sujet A", 42), ("Sujet B", 43)]
+        # Deux sujets peuvent porter la même variante : chaque scan va au sujet de son devoir.
+        clash, scan_c = make_subject(tmp_path / "sujet_c", 42, correct=1, name="Sujet C")
+        added = c.post("/api/devoir/add", files=upload([clash, scan_c])).json()["devoir"]
+        assert (added["projects"], added["copies"]) == (["sujet_42.json"], 1)
+        results = correct_all(c)["results"]
+        assert sorted((r["subject"], r["subject_number"], r["variant"]) for r in results) == [
+            ("Sujet A", 1, 42),
+            ("Sujet B", 2, 43),
+            ("Sujet C", 3, 42),
+        ]
+        # Variante saisie à la main : le sujet de la page est gardé ; « sujet:variante » la change de sujet.
+        third = next(r["index"] for r in results if r["subject"] == "Sujet C")
+        assert c.post(f"/api/pages/{third}/variant", json={"variant_id": "42"}).json()["subject"] == "Sujet C"
+        assert c.post(f"/api/pages/{third}/variant", json={"variant_id": "1:42"}).json()["subject"] == "Sujet A"
+        assert c.post(f"/api/pages/{third}/variant", json={"variant_id": "3:42"}).json()["subject"] == "Sujet C"
+        assert c.post(f"/api/pages/{third}/variant", json={"variant_id": "2:42"}).status_code == 400
+        # Sous-onglets : afficher un autre sujet ne change ni l'ordre, ni la correction, ni l'état enregistré.
+        shown = c.post("/api/devoirs/active", json={"rank": 1}).json()
+        assert shown["variants"] == ["43"] and shown["settings"]["evaluation_full"] == "Sujet B"
+        assert [(s["number"], s["name"], s["open"]) for s in shown["subjects"]] == [
+            (1, "Sujet A", False),
+            (2, "Sujet B", True),
+            (3, "Sujet C", False),
+        ]
+        assert not c.get("/api/work").json()["project_dirty"]
+        assert sorted(r["subject"] for r in c.get("/api/correction").json()["results"]) == [
+            "Sujet A",
+            "Sujet B",
+            "Sujet C",
+        ]
+        assert c.put("/api/settings", json={"evaluation_full": "Sujet B bis"}).status_code == 200
+        assert c.get("/api/work").json()["project_dirty"]
+        back = c.post("/api/devoirs/active", json={"rank": 0}).json()
+        assert back["settings"]["evaluation_full"] == "Sujet A" and not c.get("/api/work").json()["project_dirty"]
+        assert [s["name"] for s in back["subjects"]] == ["Sujet A", "Sujet B bis", "Sujet C"]
+        # La sauvegarde garde l'ordre des sujets et le devoir de chaque fichier de copies.
+        saved = c.get("/api/state/save").content
+        c.post("/api/state/load", files={"file": ("correction.zip", saved)})
+        while c.get("/api/correction").json()["job"]["running"]:
+            time.sleep(0.05)
+        restored = c.get("/api/correction").json()["results"]
+        assert sorted((r["subject"], r["variant"]) for r in restored) == [
+            ("Sujet A", 42),
+            ("Sujet B bis", 43),
+            ("Sujet C", 42),
+        ]
+        # Deux sujets de même nom (deux séries) sont distingués par leur dossier.
+        twin, _scan = make_subject(tmp_path / "autre_serie" / "sujet_a", 44, correct=0, name="Sujet A")
+        names = c.post(
+            "/api/devoir/add", files=[("files", (f"autre_serie/sujet_a/{twin.name}", twin.read_bytes()))]
+        ).json()["devoir"]["subjects"]
+        assert [s["name"] for s in names] == ["Sujet A - sujet_a", "Sujet B bis", "Sujet C", "Sujet A - autre_serie"]
+        # Un dossier sans projet ne s'ouvre pas ; ajouté, il peut n'apporter que des copies.
+        assert c.post("/api/devoir/open", files=upload([files[1]])).status_code == 400

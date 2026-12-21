@@ -70,7 +70,11 @@ def create_app(session: Session | None = None) -> FastAPI:
         ):
             return JSONResponse(status_code=403, content={"detail": "Accès réservé à cette application locale."})
         async with request_lock:
-            return await tracked_request(request, call_next)
+            response = await tracked_request(request, call_next)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            # Après une mise à jour, la page ne doit pas mêler d'anciens scripts gardés en cache aux nouveaux.
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     async def tracked_request(request: Request, call_next):
         path = request.url.path
@@ -100,10 +104,14 @@ def create_app(session: Session | None = None) -> FastAPI:
                     s().copies = []
                     s().pages = []
                     s().notes = {}
+                    s().devoirs = []
+                    s().project_file = s().project_origin = ""
+                    s().project_rank = 0
                     s().clear_advice()
                 elif path.startswith(("/api/copies", "/api/pages/", "/api/correction/", "/api/feedback/")) or path in {
                     "/api/scodoc/students",
                     "/api/scodoc/api/students",
+                    "/api/devoir/add",
                 }:
                     s().correction_revision += 1
         return response
@@ -194,10 +202,29 @@ def create_app(session: Session | None = None) -> FastAPI:
         sess.project_path = None  # fichier téléversé : pas de chemin d'origine
         return project_state()
 
+    # Un devoir : le dossier d'un sujet (projet, scans, corrigé expliqué). « open » remplace le
+    # projet et la correction ; « add » ajoute le sujet à ceux déjà chargés.
+    async def _devoir(files: list[UploadFile], replace: bool) -> dict[str, Any]:
+        taken = s().take_devoirs([(upload.filename or "fichier", await upload.read()) for upload in files], replace)
+        return {**project_state(), "devoir": taken}
+
     @app.post("/api/devoir/open")
     async def devoir_open(files: list[UploadFile] = File(...)) -> dict[str, Any]:
-        opened = s().open_devoir([(upload.filename or "fichier", await upload.read()) for upload in files])
-        return {**project_state(), "devoir": opened}
+        return await _devoir(files, True)
+
+    @app.post("/api/devoir/add")
+    async def devoir_add(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+        return await _devoir(files, False)
+
+    @app.get("/api/devoirs")
+    def devoirs() -> dict[str, Any]:
+        return {"subjects": s().devoirs_state()}
+
+    @app.post("/api/devoirs/active")
+    def devoirs_active(data: dict[str, int] = Body(...)) -> dict[str, Any]:
+        """Affiche un autre sujet dans les onglets Informations, Structure et Génération."""
+        s().activate(int(data.get("rank", -1)))
+        return {**project_state(), "subjects": s().devoirs_state()}
 
     @app.post("/api/project/save")
     def project_save() -> dict[str, str]:
@@ -361,7 +388,8 @@ def create_app(session: Session | None = None) -> FastAPI:
     @app.post("/api/pages/{i}/student")
     def page_student(i: int, data: dict[str, str] = Body(...)) -> dict[str, Any]:
         s().set_student_id(i, data.get("student_id", ""))
-        return s().page_info(i)
+        # ``students`` : taille de la table chargée, pour signaler un numéro qui n'y figure pas.
+        return {**s().page_info(i), "students": len(s().project.students)}
 
     @app.post("/api/pages/{i}/variant")
     def page_variant(i: int, data: dict[str, str] = Body(...)) -> dict[str, Any]:
@@ -560,8 +588,8 @@ def create_app(session: Session | None = None) -> FastAPI:
 
     @app.post("/api/feedback/advice")
     async def feedback_advice(file: UploadFile = File(...)) -> dict[str, Any]:
-        s().set_advice(file.filename or "corrige.pdf", await file.read())
-        return s().feedback_state()
+        subject = s().set_advice(file.filename or "corrige.pdf", await file.read())
+        return {**s().feedback_state(), "subject": subject}
 
     @app.delete("/api/feedback/advice")
     def feedback_advice_remove() -> dict[str, Any]:
@@ -578,6 +606,11 @@ def create_app(session: Session | None = None) -> FastAPI:
         name, data = s().statistics_pdf()
         return _attachment(data, name, PDF)
 
+    @app.get("/api/feedback/report.pdf")
+    def feedback_report(scope: str = "errors", marks: bool = True) -> Response:
+        name, data = s().report_pdf(scope, marks)
+        return _attachment(data, name, PDF)
+
     @app.get("/api/pages/{i}/feedback")
     def page_feedback(i: int, scope: str = "errors", marks: bool = True) -> dict[str, Any]:
         sizes = s().feedback_sizes(i, scope, marks)
@@ -588,53 +621,6 @@ def create_app(session: Session | None = None) -> FastAPI:
         i: int, n: int, scope: str = "errors", marks: bool = True, dpi: int = pdf_preview.DPI_DEFAULT
     ) -> Response:
         return Response(content=s().feedback_image(i, n, scope, marks, dpi), media_type="image/png")
-
-    # -- Promo : plusieurs sujets, plusieurs paquets de copies -----------
-    @app.get("/api/promo")
-    def promo_state() -> dict[str, Any]:
-        return s().promo_state()
-
-    @app.post("/api/promo")
-    async def promo_start(files: list[UploadFile] = File(...)) -> dict[str, Any]:
-        s().start_promo([(upload.filename or "fichier", await upload.read()) for upload in files])
-        return s().promo_state()
-
-    @app.delete("/api/promo")
-    def promo_clear() -> dict[str, Any]:
-        s().clear_promo()
-        return s().promo_state()
-
-    @app.get("/api/promo/copies.pdf")
-    def promo_copies(scope: str = "errors", marks: bool = True) -> Response:
-        return _attachment(s().promo_copies_pdf(scope, marks), "copies_commentees_promo.pdf", PDF)
-
-    @app.get("/api/promo/statistics.pdf")
-    def promo_statistics() -> Response:
-        return _attachment(s().promo_statistics_pdf(), "statistiques_promo.pdf", PDF)
-
-    @app.get("/api/promo/notes.xlsx")
-    def promo_notes(min0: bool = False) -> Response:
-        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        return _attachment(s().promo_notes(min0), "notes_promo.xlsx", media)
-
-    @app.get("/api/promo/mail")
-    def promo_mail_state() -> dict[str, Any]:
-        return s().mail_state(for_promo=True)
-
-    @app.post("/api/promo/mail/send")
-    def promo_mail_send(data: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        s().start_mail(
-            str(data.get("password") or ""),
-            subject=str(data.get("subject") or ""),
-            body=str(data.get("body") or ""),
-            include_breakdown=bool(data.get("include_breakdown", True)),
-            selftest=bool(data.get("selftest", False)),
-            resend=bool(data.get("resend", False)),
-            scope=str(data.get("scope") or "errors"),
-            show_marks=bool(data.get("show_marks", True)),
-            for_promo=True,
-        )
-        return s().mail_state(for_promo=True)
 
     @app.get("/api/state/save")
     def state_save() -> Response:

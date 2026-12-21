@@ -28,6 +28,8 @@
 </header>
 
 <main>
+  <!-- Plusieurs sujets chargés : choix du sujet montré par Informations, En-tête, Structure et Génération -->
+  <nav id="subject-tabs" class="subject-tabs" aria-label="Sujet affiché" hidden></nav>
   <!-- Fichier -->
   <section id="tab-file" class="tab" hidden>
     <h2>Fichier</h2>
@@ -44,14 +46,27 @@
     <p class="muted">
       Un devoir est le dossier d'un sujet : son projet (<code>.json</code> avec variantes), son corrigé expliqué
       (<code>*_corrige_etudiants.pdf</code>) et un dossier <code>scans/</code> avec les copies scannées. QCM Python
-      le prépare pour chaque tirage, dans <code>devoirs/</code>.
+      le prépare pour chaque tirage, dans <code>devoirs/</code>. Le dossier peut contenir plusieurs devoirs (toute
+      une série). Les copies de tous les sujets chargés se corrigent ensemble dans l'onglet Correction : chaque
+      copie est rendue à son sujet par son code-barres.
     </p>
     <div class="row wrap">
-      <button id="btn-open-devoir" title="Charge le projet, les copies et le corrigé expliqué d'un sujet">Ouvrir un devoir…</button>
-      <button id="btn-add-devoir" title="Corrige ce devoir et l'ajoute à la promo : plusieurs sujets, un seul PDF de copies commentées, un classeur de notes, des statistiques">Ajouter un devoir à la promo…</button>
-      <button id="btn-show-promo">Promo en cours…</button>
+      <button id="btn-open-devoir" title="Remplace le projet ouvert : charge le ou les sujets du dossier, leurs copies et leurs corrigés expliqués">Ouvrir un devoir…</button>
+      <button id="btn-add-devoir" title="Ajoute le ou les sujets du dossier à ceux déjà chargés">Ajouter un devoir…</button>
       <input id="input-devoir" type="file" webkitdirectory multiple hidden>
+      <input id="input-devoir-add" type="file" webkitdirectory multiple hidden>
     </div>
+    <p id="devoir-status" class="status" role="status"></p>
+    <div class="table-wrap" id="devoirs-wrap" hidden>
+      <table id="devoirs">
+        <thead><tr><th>N°</th><th>Sujet</th><th>Projet</th><th>Variantes</th><th>Corrigé expliqué</th><th>Copies lues</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="devoirs-note" class="muted" hidden>
+      Les onglets Informations, En-tête et pied de page, Structure et Génération ont un sous-onglet par sujet.
+      « Enregistrer » enregistre le sujet affiché ; « Sauvegarder » (onglet Correction) emporte tous les sujets.
+    </p>
   </section>
 
   <!-- Informations -->
@@ -170,8 +185,8 @@
       <button id="btn-students">Table étudiants (Scodoc)…</button>
       <button id="btn-export">Exporter les résultats…</button>
       <button id="btn-mail">Envoyer les copies par mail…</button>
-      <button id="btn-feedback" title="Copie de chaque étudiant avec ses erreurs et le corrigé expliqué, PDF de la promo, statistiques des réponses">Copies commentées et statistiques…</button>
-      <button id="btn-promo" title="Plusieurs sujets et leurs paquets de copies, corrigés d'un coup">Corriger une promo…</button>
+      <button id="btn-feedback" title="Corrigé expliqué de chaque sujet, réglages et aperçu des copies commentées ; les PDF sont aussi dans « Exporter les résultats… »">Copies commentées et statistiques…</button>
+      <button id="btn-add-devoir-correct" title="Ajoute un sujet (projet, copies, corrigé expliqué) à ceux déjà chargés : une seule correction pour toute la promo">Ajouter un devoir…</button>
       <button id="btn-remove">Supprimer…</button>
       <button id="btn-save-state">Sauvegarder…</button>
       <button id="btn-load-state">Recharger…</button>
@@ -198,7 +213,7 @@
     <div class="table-wrap">
       <table id="results">
         <thead><tr>
-          <th data-sort="file">Fichier</th><th data-sort="variant">Variante</th>
+          <th data-sort="file">Fichier</th><th data-sort="subject" class="col-subject">Sujet</th><th data-sort="variant">Variante</th>
           <th data-sort="student">Étudiant</th><th data-sort="note">Note</th><th data-sort="malus">Malus</th><th data-sort="status">Statut</th><th data-sort="mailed">Envoi</th>
         </tr></thead>
         <tbody></tbody>
@@ -333,6 +348,12 @@
       Fichier Excel des résultats (par défaut)</label>
     <label class="check"><input type="radio" name="export-target" value="scodoc">
       Feuille de notes ScoDoc</label>
+    <label class="check"><input type="radio" name="export-target" value="pdf-report">
+      Dossier complet en PDF : statistiques, sujet corrigé et copies commentées de chaque sujet</label>
+    <label class="check"><input type="radio" name="export-target" value="pdf-stats">
+      Statistiques des réponses en PDF (document enseignant)</label>
+    <label class="check"><input type="radio" name="export-target" value="pdf-copies">
+      Copies commentées en PDF (toutes les copies, un signet par étudiant)</label>
   </fieldset>
   <div id="export-excel">
     <p>Un classeur avec trois feuilles :</p>
@@ -353,7 +374,18 @@
     <p>Le fichier exporté peut ensuite être chargé dans Scodoc dans l'encadré suivant :</p>
     <img class="scodoc" data-src="Scodoc_eval_send.png" alt="Envoi du fichier de notes dans Scodoc">
   </div>
-  <label class="check"><input type="checkbox" id="export-min0"> Monter les notes négatives à 0</label>
+  <div id="export-pdf" hidden>
+    <p id="export-pdf-text"></p>
+    <div id="export-pdf-options">
+      <label>Questions reprises dans les copies commentées <select id="export-scope">
+        <option value="errors">Seulement les erreurs et les questions sans réponse</option>
+        <option value="all">Toutes les questions</option>
+      </select></label>
+      <label class="check"><input type="checkbox" id="export-marks" checked> Indiquer la note et les points sur les copies commentées</label>
+    </div>
+    <p id="export-pdf-advice" class="muted"></p>
+  </div>
+  <label class="check" id="export-min0-label"><input type="checkbox" id="export-min0"> Monter les notes négatives à 0</label>
   <p id="export-summary" class="status"></p>
   <label id="export-review-label" class="check" hidden>
     <input type="checkbox" id="export-reviewed"> J'ai vérifié les anomalies et souhaite exporter les notes disponibles.
@@ -452,6 +484,7 @@
   </p>
   <h3>Corrigé expliqué</h3>
   <p id="feedback-advice" class="status"></p>
+  <ul id="feedback-subjects" class="mail-failures"></ul>
   <div class="row wrap">
     <button id="feedback-load" type="button">Charger le corrigé expliqué (PDF)…</button>
     <button id="feedback-remove" type="button" hidden>Retirer le corrigé</button>
@@ -469,51 +502,9 @@
     <button id="feedback-class" type="button">Copies commentées de la promo (un seul PDF)…</button>
     <button id="feedback-one" type="button">Copie commentée affichée…</button>
     <button id="feedback-stats" type="button">Statistiques des réponses (enseignant)…</button>
+    <button id="feedback-report" type="button">Dossier complet (statistiques, sujet corrigé, copies)…</button>
   </div>
   <p id="feedback-status" class="status" role="status"></p>
-  <div class="row end"><button data-close>Fermer</button></div>
-</dialog>
-
-<!-- Correction d'une promo -->
-<dialog id="dlg-promo" aria-labelledby="promo-title">
-  <h2 id="promo-title">Corriger une promo</h2>
-  <p class="muted">
-    Ajoutez les devoirs de la promo, un dossier par sujet : son <strong>projet</strong> qcm-papier (<code>.json</code>
-    avec variantes), les <strong>scans</strong> de ses copies (PDF ou images) et, s'il existe, son
-    <strong>corrigé expliqué</strong> (<code>*_corrige_etudiants.pdf</code>). Vous pouvez aussi donner un dossier qui
-    en contient plusieurs : chaque copie est rendue à son sujet grâce à son code-barres. Le projet ouvert et sa
-    correction ne sont pas modifiés.
-  </p>
-  <div class="row wrap">
-    <button id="promo-folder" type="button">Ajouter un devoir (dossier)…</button>
-    <button id="promo-files" type="button">Ajouter des fichiers…</button>
-    <button id="promo-students" type="button">Table étudiants (Scodoc)…</button>
-    <button id="promo-clear" type="button" hidden>Oublier cette promo</button>
-    <input id="input-promo-folder" type="file" webkitdirectory multiple hidden>
-    <input id="input-promo-files" type="file" accept=".json,.pdf,.png,.jpg,.jpeg" multiple hidden>
-  </div>
-  <p id="promo-status" class="status" role="status"></p>
-  <div id="promo-result" hidden>
-    <div class="table-wrap">
-      <table id="promo-subjects">
-        <thead><tr><th>Sujet</th><th>Projet</th><th>Corrigé expliqué</th><th>Scans</th><th>Copies</th><th>Moyenne</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <ul id="promo-issues" class="mail-failures"></ul>
-    <label>Questions reprises dans les copies commentées <select id="promo-scope">
-        <option value="errors">Seulement les erreurs et les questions sans réponse</option>
-      <option value="all">Toutes les questions</option>
-    </select></label>
-    <label class="check"><input type="checkbox" id="promo-marks" checked> Indiquer la note et les points (à décocher tant que les notes peuvent encore changer)</label>
-    <label class="check"><input type="checkbox" id="promo-min0"> Monter les notes négatives à 0 dans le classeur</label>
-    <div class="row wrap">
-      <button id="promo-copies" type="button">Copies commentées (un seul PDF)…</button>
-      <button id="promo-stats" type="button">Statistiques des réponses (enseignant)…</button>
-      <button id="promo-notes" type="button">Notes de la promo (Excel, un onglet par sujet)…</button>
-      <button id="promo-mail" type="button">Envoyer les copies commentées par mail…</button>
-    </div>
-  </div>
   <div class="row end"><button data-close>Fermer</button></div>
 </dialog>
 
@@ -542,7 +533,7 @@
     <hr>
     <label>N° étudiant <input id="v-student-id" maxlength="8" placeholder="p0000000"></label>
     <button id="v-apply-student">Appliquer</button>
-    <label>Variante <input id="v-variant-id" type="number" min="1" placeholder="n° variante"></label>
+    <label>Variante <input id="v-variant-id" inputmode="numeric" placeholder="n° variante" title="Avec plusieurs sujets : « sujet:variante » (par exemple 2:3416) si deux sujets portent la même variante"></label>
     <button id="v-apply-variant">Corriger avec cette variante</button>
     <label>Malus <input id="v-malus" type="number" min="0" step="1" value="0"></label>
     <button id="v-apply-malus">Appliquer le malus</button>
@@ -570,6 +561,6 @@
 <script src="/static/settings.js"></script>
 <script src="/static/mail.js"></script>
 <script src="/static/feedback.js"></script>
-<script src="/static/promo.js"></script>
+<script src="/static/devoirs.js"></script>
 </body>
 </html>

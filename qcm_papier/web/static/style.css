@@ -257,8 +257,12 @@ td.failed { color: var(--correcteur); font-weight: 600; }
 .feedback-pages { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 14px; }
 .feedback-pages img { max-width: 100%; background: #fff; box-shadow: var(--ombre-papier); }
 dialog h3 { margin: 16px 0 4px; font-size: 14.5px; }
-#promo-subjects td, #promo-subjects th { text-align: left; vertical-align: top; }
-#dlg-promo { width: min(920px, 95vw); }
+#devoirs td, #devoirs th { text-align: left; vertical-align: top; }
+/* Sous-onglets : un par sujet chargé. */
+.subject-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.subject-tabs button { border-radius: 999px; padding: 5px 14px; font-size: 13.5px; }
+.subject-tabs button[aria-selected="true"] { background: var(--encre); color: #fff; border-color: var(--encre); }
+#results:not(.multi) .col-subject { display: none; }
 
 /* --- Aide ------------------------------------------------------------------------------------------------------ */
 .help {

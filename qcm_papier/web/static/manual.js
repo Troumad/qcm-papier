@@ -7,9 +7,11 @@
   const HELP_KEY = "qcm-manual-help";
 
   let questions = [];
-  let current = null; // "e:q" de la question affichée
+  let current = null; // "sujet:e:q" de la question affichée
 
-  const key = (question) => `${question.e}:${question.q}`;
+  const key = (question) => `${question.subject_number}:${question.e}:${question.q}`;
+  // Plusieurs sujets : chaque question porte le nom du sien.
+  const label = (question) => `${question.subject ? `${question.subject} — ` : ""}${question.exercise} — ${question.name} (${question.remaining} à noter)`;
   const points = (value) => Number(value).toLocaleString("fr-FR", { maximumFractionDigits: 2 });
 
   function readHelpPreference() {
@@ -33,7 +35,7 @@
     }
     $("#manual-question").replaceChildren(...questions.map((question) => el("option", {
       value: key(question), selected: key(question) === current,
-    }, `${question.exercise} — ${question.name} (${question.remaining} à noter)`)));
+    }, label(question))));
     render();
   }
 
@@ -45,7 +47,7 @@
     const done = question.rows.length - question.remaining;
     $("#manual-progress").textContent = `${done}/${question.rows.length} notée(s), sur ${points(question.gain)} pt`;
     const option = $(`#manual-question option[value="${current}"]`);
-    if (option) option.textContent = `${question.exercise} — ${question.name} (${question.remaining} à noter)`;
+    if (option) option.textContent = label(question);
   }
 
   function renderHelp(question) {
