@@ -310,6 +310,9 @@ Options utiles :
 - `--render dossier/` — produit des images PNG des copies corrigées (overlay
   vert/rouge).
 - `--scodoc-input feuille.xlsx` — remplit une feuille Scodoc avec les notes.
+- `--output resultats.xlsx` (sans `--scodoc-input`) — classeur Excel des
+  résultats : notes, réponses question par question et corrigé (voir
+  *Export des résultats*). Une autre extension donne un CSV des notes.
 
 ### Interface graphique
 
@@ -356,7 +359,8 @@ uv run qcm-papier serve -p math/2026/OML1_bis.json   # avec un projet ouvert
   recharger plus tard, même sur une autre machine. Elle conserve aussi les copies
   en attente, leur sélection et le seuil de détection.
 - Dans le tableau des résultats, un clic affiche la page, un double-clic
-  l'ouvre en grand (zoom, n° étudiant, alignement manuel).
+  l'ouvre en grand (zoom, n° étudiant, alignement manuel, cases corrigées à la
+  souris).
 
 ### Questions à réponse libre
 
@@ -480,9 +484,32 @@ du dépôt Git et à supprimer après usage.
 L'identifiant lu sur la copie est `p` + le NIP Scodoc sans son premier chiffre
 (ex. NIP `12504873` → `p2504873`).
 
+#### Export des résultats (interface web)
+
+Onglet **Correction** → bouton **Exporter les résultats…**, puis choisissez la
+destination :
+
+- **Fichier Excel des résultats** (par défaut), sans fichier ScoDoc :
+  - feuille **Notes** : n° étudiant, nom, prénom, note et remarque (copie non
+    lue, n° étudiant non trouvé, copie incomplète, doublon) ;
+  - feuille **Réponses** : n° étudiant, nom, prénom, variante, une colonne par
+    question (Q1, Q2… dans l'ordre du sujet, intitulé en commentaire de
+    l'en-tête) et la note. Chaque cellule donne les lettres cochées telles
+    qu'imprimées sur la copie : `A`, `AC` pour plusieurs cases, `vide` sans
+    réponse, `B → A` quand la seconde chance est utilisée, ou les points d'une
+    réponse libre (`à noter` s'ils ne sont pas saisis). Vert : juste ; jaune :
+    en partie juste ; rouge : faux ; gris : vide ;
+  - feuille **Corrigé** : les bonnes lettres de chaque variante.
+- **Feuille de notes ScoDoc** : la feuille téléchargée depuis ScoDoc, remplie
+  avec les notes (voir ci-dessous).
+
+L'option « Monter les notes négatives à 0 » vaut pour les deux. Les copies
+sont rattachées aux noms après la levée d'anonymat (table ou API ScoDoc).
+
 #### Export des notes Scodoc
 
-Onglet **Correction** → bouton **Exporter les notes Scodoc…**
+Onglet **Correction** → bouton **Exporter les notes Scodoc…** (GTK) ou
+**Exporter les résultats…** → **Feuille de notes ScoDoc** (web)
 
 - Choisissez le fichier tableur Scodoc (entrée) et le fichier de sortie.
 - Option « Monter les notes négatives à 0 » : les notes négatives sont
@@ -510,6 +537,93 @@ option le décompte des points par question, le malus et la note sur 20.
   (erreur 5xx) n'est pas réessayée. **Annuler l'envoi** s'arrête après le
   mail en cours et affiche le compte-rendu.
 
+Dans l'interface web, la pièce jointe peut être la **copie commentée** en PDF
+(voir ci-dessous) au lieu de l'image, et la case « Indiquer la note et les
+points » se décoche tant que les notes peuvent encore changer : ni note, ni
+points, ni décompte ne partent alors.
+
+#### Copies commentées, statistiques et promo (interface web, application de bureau)
+
+Onglet **Correction** → **Copies commentées et statistiques…** :
+
+- **Copie commentée** d'un étudiant : sa copie scannée (cases en vert ou
+  rouge), puis ses réponses question par question avec la bonne réponse. La
+  case « Afficher la copie commentée » la montre sous la copie affichée.
+- **Corrigé expliqué** (facultatif) : un PDF où chaque question tient dans un
+  cadre (énoncé, bonne réponse, explication), accompagné de la position de
+  ces cadres. Chaque question ratée est alors reprise telle qu'elle est mise
+  en page dans le corrigé, et les cases cochées par l'étudiant y sont
+  entourées (vert : juste, rouge : faux). L'application « QCM Python »
+  produit ce fichier avec chaque tirage (`*_corrige_etudiants.pdf`) ; le
+  format est décrit en tête de `qcm_papier/feedback.py`. Un corrigé dont les
+  bonnes réponses ne sont pas celles du projet est refusé. Il est conservé
+  dans la sauvegarde de la correction.
+- **Copies commentées de la promo** : toutes les copies dans un seul PDF,
+  triées par nom, un signet par étudiant ; au choix les seules erreurs ou
+  toutes les questions, avec ou sans les notes.
+- **Statistiques des réponses** (document enseignant) : notes (moyenne,
+  médiane, répartition), puis pour chaque question la part de réponses
+  justes, en partie justes, fausses et vides et la part de chaque
+  proposition ; avec un corrigé expliqué, le détail question par question.
+
+Ces documents sont aussi dans **Exporter les résultats…**, avec le **dossier
+complet en PDF** : pour chaque sujet, les statistiques des réponses, le sujet
+corrigé (le corrigé expliqué en entier), puis la copie commentée de chaque
+étudiant, avec des signets.
+
+**N° étudiant saisi à la main.** Dans la visionneuse, le numéro s'écrit
+`p1234567`, `1234567` ou comme le NIP à 8 chiffres : il est ramené à la forme
+de la table étudiants. S'il n'y figure pas, un message le dit : la copie
+reste « non identifiée » dans le récapitulatif d'export.
+
+**Devoirs.** Un devoir est le dossier d'un sujet : son projet (`.json` avec
+variantes), son corrigé expliqué et un sous-dossier `scans/` avec les copies.
+Onglet **Fichier** :
+
+- **Ouvrir un devoir…** remplace le projet ouvert : le projet, les copies et
+  le corrigé expliqué sont chargés d'un coup. Le dossier peut contenir
+  plusieurs devoirs (toute une série de QCM Python).
+- **Ajouter un devoir…** ajoute un sujet à ceux déjà chargés (bouton aussi
+  présent dans l'onglet Correction).
+
+**Promo : plusieurs sujets.** Tous les sujets chargés se corrigent ensemble
+dans l'onglet **Correction**, avec ses outils habituels (visionneuse,
+alignement manuel, cases à la souris, n° étudiant, levée d'anonymat, mails).
+« Lancer la correction » rend chaque copie au sujet dont elle porte le
+code-barres : inutile de dire quel scan va avec quel projet. Une colonne
+**Sujet** apparaît dans le tableau. Corriger de nouveau ne touche que les
+fichiers cochés : un devoir ajouté après coup ne refait pas les autres.
+Avec plusieurs sujets :
+
+- les copies commentées de tous les étudiants tiennent dans un seul PDF, et
+  les statistiques des réponses sont données sujet par sujet ;
+- **Exporter les résultats** écrit la feuille **Notes** (tous les étudiants,
+  avec leur sujet) et **un onglet par sujet** pour les réponses, puisque les
+  questions diffèrent d'un sujet à l'autre ;
+- chaque étudiant reçoit par mail la copie commentée de son sujet ;
+- **Sauvegarder** emporte tous les sujets et leurs corrigés expliqués.
+
+**Statistiques de la promo.** Avec plusieurs sujets, les statistiques (et le
+dossier complet) commencent par un tableau de **toutes les questions posées
+à la promo, rangées par numéro de banque**. Une question posée dans plusieurs
+sujets n'y figure qu'une fois, avec son numéro dans chaque sujet, le total
+des réponses justes et le détail par sujet :
+`E01-004  S2-Q2 ; S3-Q2  7 / 14  S2 : 5/11  S3 : 2/3`. Le numéro de banque
+vient du corrigé expliqué (champ `banque`) ; les questions d'un sujet sans
+corrigé expliqué restent seules, en fin de tableau.
+
+Avec plusieurs sujets, les onglets Informations, En-tête et pied de page,
+Structure et Génération reçoivent **un sous-onglet par sujet** : on y choisit
+le sujet affiché, sans toucher à la correction. « Enregistrer » enregistre le
+sujet affiché. Les questions à réponse libre se notent sujet par sujet (la
+liste des questions porte le nom du sujet).
+
+Deux sujets peuvent porter les **mêmes numéros de variante** : chaque fichier
+de copies retient le devoir avec lequel il est arrivé (son dossier `scans/`)
+et ce sujet est essayé d'abord. Pour une copie chargée à part, ou rangée dans
+le mauvais devoir, la visionneuse accepte « sujet:variante » dans le champ
+Variante (par exemple `2:3416` pour le sujet n° 2).
+
 #### Alignement manuel des repères
 
 Si une copie est mal scannée et que les 5 repères d'orientation ne sont pas
@@ -524,6 +638,26 @@ trouvés automatiquement, le logiciel demande de les placer à la main :
 > Pour un alignement manuel fiable, évitez de zoomer : restez à 100 % et
 > utilisez la fenêtre à sa taille initiale. Le défilement (scroll) n'affecte
 > pas le placement.
+
+#### Cases corrigées à la souris (interface web)
+
+Quand la lecture automatique se trompe (coche trop légère, case gommée ou
+raturée, trait qui déborde), le correcteur indique lui-même la réponse :
+
+1. Double-cliquez la page dans le tableau des résultats, puis cliquez
+   **Corriger les cases à la souris**.
+2. Cliquez une case : elle passe de non cochée à cochée, ou l'inverse. La note
+   est recalculée aussitôt ; un second clic rend la case à la détection.
+3. Sur la copie corrigée, une **croix violette** marque une coche ajoutée par le
+   correcteur et un **cercle violet barré** une coche retirée. Ces marques
+   figurent aussi sur les copies envoyées aux étudiants.
+4. **Rétablir la détection automatique** annule toutes les corrections de la
+   page.
+
+Le choix du correcteur est conservé dans la sauvegarde de correction et quand
+les cases sont relues avec un autre seuil de détection. Il est perdu si la page
+est corrigée de nouveau (autre variante, alignement manuel, nouvelle
+correction des copies) : faites ces étapes d'abord.
 
 ---
 

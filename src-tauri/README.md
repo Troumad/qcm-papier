@@ -9,6 +9,27 @@ avec l'option `web` doivent être installés sur la machine, y compris pour
 utiliser une application construite avec `cargo tauri build`.
 La distribution autonome et les essais Windows/Linux restent à réaliser.
 
+## Installer l'application sous macOS
+
+Depuis la racine du dépôt :
+
+```bash
+bash lancer-tauri.sh --installer
+```
+
+Le script prépare `.venv-tauri` comme pour le lancement simple, compile
+l'application en version finale (`cargo tauri build --bundles app`, la CLI Tauri
+est installée si elle manque) et la copie dans `~/Applications/QCM-Papier.app`.
+Elle s'ouvre ensuite par le Launchpad, Spotlight ou le Finder, sans terminal.
+
+L'application installée lance le serveur avec le Python de `.venv-tauri` de ce
+dépôt (chemin fixé à la compilation ; `QCM_PAPIER_PYTHON` reste prioritaire) :
+ne pas déplacer ni supprimer le dépôt. Le paquet `qcm-papier` y est installé en
+mode modifiable et l'interface web est servie depuis le dépôt : un `git pull`
+suffit pour le Python et l'interface ; relancer `--installer` seulement quand
+le code Rust (`src-tauri/`) change. Ce n'est pas encore
+une distribution autonome (voir plus bas).
+
 ## Lancement simple sous Linux ou macOS
 
 Depuis la racine du dépôt :

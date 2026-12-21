@@ -24,12 +24,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .. import (
     editing,
+    feedback,
     generator,
     mail_config,
     mailing,
     manual_grading,
     pdf_preview,
     pdf_writer,
+    promo,
+    results_export,
     scanner,
     scodoc,
     scodoc_api,
@@ -52,15 +55,37 @@ class CopyFile:
     n_ok: int = 0
     n_err: int = 0
     n_pages: int = 0
+    # Sujet du devoir avec lequel le fichier est arrivé : il est essayé d'abord, ce qui départage
+    # deux sujets qui portent les mêmes numéros de variante.
+    project: Project | None = None
 
 
 @dataclass
 class MarkedPage:
-    """Une page lue, corrigée ou non."""
+    """Une page lue, corrigée ou non. ``project`` : le sujet qui l'a lue (None : aucun)."""
 
     page: scanner.ScannedPage
     file_name: str
     restored: bool = False
+    project: Project | None = None
+
+
+@dataclass
+class Devoir:
+    """Un sujet ajouté à côté du projet ouvert : son projet et son corrigé expliqué."""
+
+    project: Project
+    file: str = ""
+    advice: feedback.Advice | None = None
+    advice_name: str = ""
+    # Chemin du projet dans le dossier donné (« série/devoirs/sujet/projet.json ») : il distingue
+    # deux sujets de même nom venus de deux séries.
+    origin: str = ""
+    # Rang du sujet (ordre de chargement) : il ne change pas quand on affiche un autre sujet.
+    rank: int = 0
+    # État d'enregistrement du projet, gardé pendant qu'un autre sujet est affiché.
+    saved_token: str = ""
+    stale: bool = False
 
 
 @dataclass
@@ -117,12 +142,30 @@ class Session:
         # Sujet rendu pour l'aperçu, gardé entre deux pages affichées.
         self.preview_pdf: bytes | None = None
         self.variants_stale = False
+        # Corrigé expliqué du projet (copies commentées) et dernière copie commentée affichée.
+        self.advice: feedback.Advice | None = None
+        self.advice_name = ""
+        self._feedback_cache: tuple[tuple, bytes] | None = None
+        # Promo à plusieurs sujets : les devoirs ajoutés au projet ouvert. Leurs copies sont
+        # corrigées avec celles du projet, chaque page étant rendue au sujet de son code-barres.
+        self.devoirs: list[Devoir] = []
+        self.project_file = ""
+        self.project_origin = ""
+        self.project_rank = 0
         self.saved_project_token = self.project_token()
         self.correction_revision = 0
         self.saved_correction_revision = 0
 
     def project_token(self) -> str:
         return hashlib.sha256(self.project_json().encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _token_of(project: Project, stale: bool = False) -> str:
+        """Jeton d'un projet qui n'est pas affiché (même calcul que ``project_token``)."""
+        data = json.loads(project_mod.project_to_json(project))
+        if stale:
+            data["web_variants_stale"] = True
+        return hashlib.sha256(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def work_state(self) -> dict[str, Any]:
         with self.lock:
@@ -162,10 +205,14 @@ class Session:
             self.project = Project()
             self.variants_stale = False
             self.project_path = None
+            self.project_file = self.project_origin = ""
+            self.project_rank = 0
             self.copies = []
             self.pages = []
             self.notes = {}
             self.preview_pdf = None
+            self.devoirs = []
+            self.clear_advice()
 
     def load_project(self, path: str) -> None:
         with open(path, encoding="utf-8") as stream:
@@ -274,7 +321,7 @@ class Session:
                 self.job.error = str(e)
             finally:
                 with self.lock:
-                    if kind != "mail":  # l'envoi des mails ne modifie pas la correction
+                    if kind not in ("mail", "promo"):  # ni les mails ni la promo ne modifient la correction
                         self.correction_revision += 1
                     if kind == "reprise" and not self.job.error:
                         self.saved_project_token = self.project_token()
@@ -291,9 +338,145 @@ class Session:
             raise ValueError("Aucune copie à corriger (cochez les fichiers souhaités).")
         self._start_job("correction", len(to_correct), lambda: self._correct(to_correct))
 
+    # -- Sujets : le projet affiché et les autres devoirs ----------------
+    def _slots(self) -> list[Devoir]:
+        """Tous les sujets dans l'ordre de chargement, le projet affiché compris."""
+        shown = Devoir(
+            self.project,
+            self.project_file or os.path.basename(self.project_path or ""),
+            self.advice,
+            self.advice_name,
+            self.project_origin,
+            self.project_rank,
+        )
+        return sorted([shown, *self.devoirs], key=lambda d: d.rank)
+
+    def _projects(self) -> list[Project]:
+        return [slot.project for slot in self._slots()]
+
+    def _project_of(self, marked: MarkedPage) -> Project:
+        """Sujet d'une page ; le projet affiché pour une page qu'aucun sujet n'a lue."""
+        if marked.project is not None and any(marked.project is p for p in self._projects()):
+            return marked.project
+        return self.project
+
+    def _project_for(self, page: scanner.ScannedPage) -> Project:
+        marked = next((m for m in self.pages if m.page is page), None)
+        return self._project_of(marked) if marked is not None else self.project
+
+    def _advice_of(self, project: Project) -> feedback.Advice | None:
+        if project is self.project:
+            return self.advice
+        return next((d.advice for d in self.devoirs if d.project is project), None)
+
+    def _mailed(self) -> set[str]:
+        """Adresses déjà servies, quel que soit le sujet affiché."""
+        return set().union(*(p.mailed for p in self._projects()))
+
+    def _titles(self) -> list[str]:
+        """Nom de chaque sujet, dans l'ordre de ``_projects``.
+
+        Deux sujets de même nom sont distingués par le premier dossier (ou fichier) de leur
+        chemin qui diffère, à défaut par leur rang.
+        """
+        slots = self._slots()
+        names = [
+            d.project.settings.evaluation_full
+            or d.project.settings.evaluation_short
+            or os.path.splitext(d.file)[0]
+            or "QCM"
+            for d in slots
+        ]
+        titles = list(names)
+        for name in {n for n in names if names.count(n) > 1}:
+            same = [k for k, other in enumerate(names) if other == name]
+            paths = {
+                k: [os.path.splitext(part)[0] for part in re.split(r"[\\/]+", slots[k].origin or slots[k].file) if part]
+                for k in same
+            }
+            marks = {
+                k: next(
+                    (part for i, part in enumerate(paths[k]) if any(paths[j][i : i + 1] != [part] for j in same)),
+                    "",
+                )
+                for k in same
+            }
+            distinct = all(marks.values()) and len(set(marks.values())) == len(same)
+            for rank, k in enumerate(same, 1):
+                titles[k] = f"{name} - {marks[k]}" if distinct else f"{name} ({rank})"
+        return titles
+
+    def activate(self, rank: int) -> None:
+        """Affiche le sujet de rang ``rank`` dans les onglets Informations, Structure et Génération.
+
+        Le projet affiché jusque-là devient un devoir comme les autres ; la correction n'est pas
+        touchée (chaque page garde son sujet).
+        """
+        with self.lock:
+            if self.job.running:
+                raise RuntimeError("Attendez la fin de la tâche en cours pour changer de sujet.")
+            if rank == self.project_rank:
+                return
+            position = next((i for i, d in enumerate(self.devoirs) if d.rank == rank), None)
+            if position is None:
+                raise ValueError("Sujet inconnu.")
+            incoming = self.devoirs[position]
+            self.devoirs[position] = Devoir(
+                self.project,
+                self.project_file or os.path.basename(self.project_path or ""),
+                self.advice,
+                self.advice_name,
+                self.project_origin,
+                self.project_rank,
+                self.saved_project_token,
+                self.variants_stale,
+            )
+            self.project, self.project_file, self.project_origin = incoming.project, incoming.file, incoming.origin
+            self.advice, self.advice_name, self.project_rank = incoming.advice, incoming.advice_name, incoming.rank
+            self.variants_stale = incoming.stale
+            self.saved_project_token = incoming.saved_token or self.project_token()
+            self.project_path = None
+            self.preview_pdf = None
+            self._feedback_cache = None
+
+    def _packets(self) -> list[feedback.Packet]:
+        """Un paquet par sujet : son projet, ses pages et son corrigé expliqué."""
+        return [
+            feedback.Packet(
+                project,
+                [m.page for m in self.pages if self._project_of(m) is project],
+                self._advice_of(project),
+                name=title,
+            )
+            for project, title in zip(self._projects(), self._titles(), strict=True)
+        ]
+
+    def _read_page(
+        self, page: scanner.ScannedPage, order: list[Project], hint: Project | None = None
+    ) -> Project | None:
+        """Corrige la page avec le premier sujet qui reconnaît son code-barres.
+
+        ``hint`` (le sujet du devoir d'où vient le fichier) est essayé d'abord : deux sujets peuvent
+        porter les mêmes numéros de variante. ``order`` est réordonné : le sujet trouvé sera essayé
+        d'abord pour la page suivante (un scan est en général un paquet d'un même sujet).
+        """
+        tries = order if hint is None else [hint, *(p for p in order if p is not hint)]
+        for n, project in enumerate(tries):
+            if n:
+                page.clear_marks()
+                page.matrix = page.matrix_inv = None
+            if scanner.auto_check(page, project, clair=self.clair):
+                order.remove(project)
+                order.insert(0, project)
+                return project
+        return None
+
     def _correct(self, to_correct: list[CopyFile]) -> None:
         with self.lock:
-            self.pages = []
+            # Les pages des fichiers non recorrigés restent : on peut ajouter un devoir après coup.
+            redo = {copy.path for copy in to_correct}
+            self.pages = [m for m in self.pages if m.page.copy_path not in redo]
+            order = self._projects()
         n_ok = n_err = 0
         for i, copy in enumerate(to_correct, 1):
             self.job.message = f"Correction {i}/{len(to_correct)} : {copy.name}"
@@ -308,14 +491,16 @@ class Session:
             copy.n_pages = len(pages)
             for page in pages:
                 page.copy_path = copy.path
-                if scanner.auto_check(page, self.project, clair=self.clair):
+                hint = copy.project if any(copy.project is p for p in order) else None
+                project = self._read_page(page, order, hint)
+                if project is not None:
                     copy.n_ok += 1
                     n_ok += 1
                 else:
                     copy.n_err += 1
                     n_err += 1
                 with self.lock:
-                    self.pages.append(MarkedPage(page=page, file_name=copy.name))
+                    self.pages.append(MarkedPage(page=page, file_name=copy.name, project=project))
             copy.checked = False
             self.job.done = i
         with self.lock:
@@ -341,10 +526,12 @@ class Session:
             "index": index,
             "file": marked.file_name,
             "variant": page.variant_id,
+            "subject": self._titles()[self._subject_number(marked) - 1] if self.devoirs else "",
+            "subject_number": self._subject_number(marked) if self.devoirs else None,
             "student_id": page.student_id,
             "student": name or page.student_id or "",
             "email": page.student_email or "",
-            "mailed": bool(page.student_email) and page.student_email in self.project.mailed,
+            "mailed": bool(page.student_email) and page.student_email in self._mailed(),
             "note": scanner.final_value(page) if page.matrix_inv is not None else None,
             "total": page.total,
             "complete": page.complete,
@@ -353,7 +540,13 @@ class Session:
             "failed": reason is not None,
             "aligned": page.matrix_inv is not None,
             "identified": bool(page.student_eid),
+            "forced": sum(1 for m in page.marks if "forced" in m),
         }
+
+    def _subject_number(self, marked: MarkedPage) -> int:
+        """Numéro du sujet d'une page (1 pour le premier chargé)."""
+        owner = self._project_of(marked)
+        return next(n for n, p in enumerate(self._projects(), 1) if p is owner)
 
     def results(self) -> list[dict[str, Any]]:
         with self.lock:
@@ -373,8 +566,9 @@ class Session:
         """Résumé avant envoi, progression et compte-rendu du dernier envoi."""
         with self.lock:
             recipients = mailing.group_by_email(self._marked_pages())
-            already = [r for r in recipients if r.email in self.project.mailed]
-            pending = [r for r in recipients if r.email not in self.project.mailed] or recipients
+            mailed = self._mailed()
+            already = [r for r in recipients if r.email in mailed]
+            pending = [r for r in recipients if r.email not in mailed] or recipients
             ds_name = self._ds_name()
             try:
                 loaded = mail_config.load_account()
@@ -391,6 +585,7 @@ class Session:
                 "ds_name": ds_name,
                 "subject": f"Votre copie corrigée — {ds_name}" if ds_name else "Votre copie corrigée",
                 "body": mailing.DEFAULT_BODY,
+                "advice": any(p.advice is not None for p in self._packets()),
                 "running": running,
                 "retrying": running and self.mail_retrying,
                 "job": vars(self.job).copy() if self.job.kind == "mail" else None,
@@ -407,13 +602,22 @@ class Session:
         resend: bool = False,
         index: int | None = None,
         address: str = "",
+        commented: bool = False,
+        scope: str = "errors",
+        show_marks: bool = True,
     ) -> None:
         """Envoie les copies en arrière-plan (toutes, ou celle de la page ``index``).
 
         Le mot de passe ne sert qu'à cet envoi : il n'est ni stocké ni renvoyé.
+        ``commented`` : la pièce jointe est la copie commentée en PDF (copie, erreurs et corrigé
+        expliqué, étendue ``scope``) au lieu de l'image de la copie. Sans ``show_marks``, ni note
+        ni points ne partent (notes provisoires).
         """
         if not password:
             raise ValueError("Mot de passe SMTP manquant : il est demandé à chaque envoi, jamais mémorisé.")
+        if scope not in feedback.SCOPES:
+            raise ValueError("Étendue inconnue : « errors » ou « all ».")
+        include_breakdown = include_breakdown and show_marks
         with self.lock:
             if index is not None:
                 page = self.pages[index].page
@@ -427,7 +631,8 @@ class Session:
             else:
                 recipients = mailing.group_by_email(self._marked_pages())
                 if not resend:
-                    recipients = [r for r in recipients if r.email not in self.project.mailed] or recipients
+                    mailed = self._mailed()
+                    recipients = [r for r in recipients if r.email not in mailed] or recipients
             if selftest:
                 account = mail_config.load_account()
                 recipients = [
@@ -439,7 +644,17 @@ class Session:
             if not recipients:
                 raise ValueError("Aucun destinataire : chargez la table étudiants (levée d'anonymat) puis corrigez.")
             project = self.project
-            ds_name = self._ds_name()
+            projects = self._projects()
+            packets = self._packets()
+            ds_name = self._ds_name() if len(packets) == 1 else ""
+            if len(packets) > 1:
+                # Plusieurs sujets : le décompte de chaque copie se calcule avec son propre projet.
+                for recipient in recipients:
+                    wanted = {id(p) for p in recipient.pages}
+                    parts = (
+                        mailing.pages_breakdown(pk.project, [p for p in pk.pages if id(p) in wanted]) for pk in packets
+                    )
+                    recipient.breakdown = "\n\n".join(filter(None, parts))
             control = mailing.SendControl()
             self.mail_control = control
             self.mail_reports = []
@@ -451,7 +666,9 @@ class Session:
         def remember() -> None:
             if not selftest:
                 with self.lock:
-                    project.mailed |= sent
+                    # Dans chaque sujet : l'envoi est retenu quel que soit le projet enregistré.
+                    for each in projects:
+                        each.mailed |= sent
 
         def progress(i, total, ok, failed, retry=0, seconds=0) -> None:
             remember()
@@ -462,7 +679,17 @@ class Session:
                 message += f" — essai {retry + 1} refusé" + (f", nouvel essai dans {seconds} s" if seconds else "")
             self.job.message = message
 
+        def attach() -> None:
+            """Copie commentée de chaque destinataire, à la place de l'image de sa copie."""
+            for n, recipient in enumerate(recipients, 1):
+                self.job.message = f"Préparation des copies commentées {n}/{len(recipients)}"
+                with self.lock:
+                    data = feedback.copies_pdf(packets, scope=scope, show_marks=show_marks, only=recipient.pages)
+                recipient.attachments = [("copie_commentee.pdf", "application/pdf", data)]
+
         def work() -> None:
+            if commented:
+                attach()
             try:
                 reports = mailing.send_all(
                     recipients,
@@ -516,6 +743,233 @@ class Session:
             control.skip()
 
     # ------------------------------------------------------------------
+    # Copies commentées et statistiques (corrigé expliqué facultatif)
+    # ------------------------------------------------------------------
+    def set_advice(self, name: str, data: bytes) -> str:
+        """Charge un corrigé expliqué pour le sujet dont il a les bonnes réponses ; renvoie ce sujet."""
+        advice = feedback.load_advice(data)
+        with self.lock:
+            if not self.devoirs:
+                feedback.check_advice(advice, self.project)
+            for project, title in zip(self._projects(), self._titles(), strict=True):
+                if feedback.advice_mismatch(advice, project) is None:
+                    self._set_advice(project, advice, _safe_name(name))
+                    return title
+        raise ValueError("Ce corrigé ne correspond à aucun des sujets chargés (bonnes réponses différentes).")
+
+    def _set_advice(self, project: Project, advice: feedback.Advice | None, name: str) -> None:
+        if project is self.project:
+            self.advice, self.advice_name = advice, name
+        else:
+            devoir = next(d for d in self.devoirs if d.project is project)
+            devoir.advice, devoir.advice_name = advice, name
+        self._feedback_cache = None
+
+    def clear_advice(self) -> None:
+        with self.lock:
+            self.advice, self.advice_name = None, ""
+            for devoir in self.devoirs:
+                devoir.advice, devoir.advice_name = None, ""
+            self._feedback_cache = None
+
+    def devoirs_state(self) -> list[dict[str, Any]]:
+        """Les sujets chargés, dans l'ordre : corrigé expliqué, copies lues, sujet affiché."""
+        with self.lock:
+            return [
+                {
+                    "number": n,
+                    "rank": slot.rank,
+                    "name": packet.title,
+                    "project": slot.file,
+                    "advice": slot.advice_name if packet.advice is not None else "",
+                    "variants": sum(1 for k in packet.project.variants if k not in ("p", "l")),
+                    "copies": sum(1 for page in packet.pages if feedback.is_read(page)),
+                    "open": slot.project is self.project,
+                }
+                for n, (packet, slot) in enumerate(zip(self._packets(), self._slots(), strict=True), 1)
+            ]
+
+    def feedback_state(self) -> dict[str, Any]:
+        with self.lock:
+            subjects = self.devoirs_state()
+            with_advice = [s for s in subjects if s["advice"]]
+            return {
+                "loaded": bool(with_advice),
+                "complete": len(with_advice) == len(subjects),
+                "copies": sum(s["copies"] for s in subjects),
+                "subjects": subjects,
+            }
+
+    def _file_stem(self) -> str:
+        if self.devoirs:
+            return "promo"
+        stem = os.path.splitext(os.path.basename(self.project_path or self.project_file or ""))[0]
+        return _safe_name(stem or self.project.settings.evaluation_short or "qcm")
+
+    def copies_pdf(self, scope: str = "errors", show_marks: bool = True, index: int | None = None) -> tuple[str, bytes]:
+        """Copies commentées de la promo (ou de la page ``index``) en un seul PDF."""
+        with self.lock:
+            only = None if index is None else [self.pages[index].page]
+            data = feedback.copies_pdf(self._packets(), scope=scope, show_marks=show_marks, only=only)
+            if index is None:
+                return f"copies_commentees_{self._file_stem()}.pdf", data
+            page = self.pages[index].page
+            return f"copie_commentee_{_safe_name(page.student_name or page.student_id or str(index + 1))}.pdf", data
+
+    def statistics_pdf(self) -> tuple[str, bytes]:
+        with self.lock:
+            return f"statistiques_{self._file_stem()}.pdf", feedback.statistics_pdf(self._packets())
+
+    def report_pdf(self, scope: str = "errors", show_marks: bool = True) -> tuple[str, bytes]:
+        """Dossier complet : statistiques, sujet corrigé et copies commentées de chaque sujet."""
+        with self.lock:
+            data = feedback.report_pdf(self._packets(), scope=scope, show_marks=show_marks)
+            return f"dossier_correction_{self._file_stem()}.pdf", data
+
+    def _feedback_preview(self, index: int, scope: str, show_marks: bool) -> bytes:
+        """Copie commentée de la page affichée, gardée tant que rien ne change."""
+        with self.lock:
+            marked = self.pages[index]
+            advice = self._advice_of(self._project_of(marked))
+            key = (index, scope, show_marks, self.correction_revision, id(advice), id(marked.page))
+            if self._feedback_cache is None or self._feedback_cache[0] != key:
+                self._feedback_cache = (key, self.copies_pdf(scope, show_marks, index)[1])
+            return self._feedback_cache[1]
+
+    def feedback_sizes(self, index: int, scope: str, show_marks: bool) -> list[tuple[float, float]]:
+        return pdf_preview.page_sizes(self._feedback_preview(index, scope, show_marks))
+
+    def feedback_image(self, index: int, number: int, scope: str, show_marks: bool, dpi: int) -> bytes:
+        return pdf_preview.render_page(self._feedback_preview(index, scope, show_marks), number, dpi)
+
+    # ------------------------------------------------------------------
+    # Promo : plusieurs sujets et leurs paquets de copies, corrigés d'un coup
+    # ------------------------------------------------------------------
+    def _store_files(self, prefix: str, files: list[tuple[str, bytes]]) -> list[str]:
+        """Écrit des fichiers téléversés dans un dossier de travail en gardant leurs sous-dossiers.
+
+        Le dossier de travail est le premier élément de la liste renvoyée."""
+        folder = tempfile.mkdtemp(prefix=prefix, dir=self.work_dir)
+        paths = [folder]
+        for name, data in files:
+            parts = [_safe_name(part) for part in re.split(r"[\\/]+", name) if part not in ("", ".", "..")]
+            if not parts or parts[-1].startswith("."):
+                continue
+            target = os.path.join(folder, *parts)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as stream:
+                stream.write(data)
+            paths.append(target)
+        return paths
+
+    def _blank(self) -> bool:
+        return not self.project.structure and not self.variant_ids() and not self.devoirs
+
+    def take_devoirs(self, files: list[tuple[str, bytes]], replace: bool) -> dict[str, Any]:
+        """Charge un ou plusieurs devoirs : projets, scans (prêts à corriger) et corrigés expliqués.
+
+        ``files`` : (chemin relatif, contenu) d'un dossier de devoir, ou d'un dossier qui en contient
+        plusieurs. ``replace`` : le premier sujet remplace le projet ouvert et sa correction ; sinon
+        les sujets s'ajoutent à ceux déjà chargés. Les copies de tous les sujets se corrigent
+        ensemble dans l'onglet Correction : chaque page est rendue au sujet de son code-barres ;
+        si deux sujets portent la même variante, au sujet du devoir d'où vient le fichier.
+        """
+        if not files:
+            raise ValueError("Dossier vide : choisissez le dossier d'un devoir.")
+        with self.lock:
+            if self.job.running:
+                raise RuntimeError("Une tâche est déjà en cours.")
+        folder, *paths = self._store_files("devoir-", files)
+        found, advices, scans = promo.sort_files(paths)
+
+        def origin(subject: promo.Subject) -> str:
+            return os.path.relpath(subject.path, folder)
+
+        with self.lock:
+            replace = replace or self._blank()
+            if replace and not found.subjects:
+                raise ValueError("Ce dossier ne contient aucun projet qcm-papier avec variantes.")
+            if not found.subjects and not scans and not advices:
+                raise ValueError("Ce dossier ne contient ni projet avec variantes, ni scan, ni corrigé expliqué.")
+            known = {} if replace else {project_mod.project_to_json(p): p for p in self._projects()}
+            new, skipped = [], []
+            for subject in found.subjects:
+                same = known.get(project_mod.project_to_json(subject.project))
+                if same is not None:
+                    # Devoir déjà chargé (on y a déposé de nouveaux scans) : ses copies vont au sujet en place.
+                    subject.project = same
+                    skipped.append(os.path.basename(subject.path))
+                    continue
+                known[project_mod.project_to_json(subject.project)] = subject.project
+                new.append(subject)
+            taken = list(new)
+            if replace:
+                first, *new = new
+                self.load_project(first.path)
+                first.project = self.project
+                self.project_path = None  # fichiers téléversés : pas de chemin d'origine
+                self.project_file = os.path.basename(first.path)
+                self.project_origin = origin(first)
+                self.project_rank = 0
+                self.copies, self.pages, self.notes, self.devoirs = [], [], {}, []
+                self.advice, self.advice_name = first.advice, first.advice_file
+            for subject in new:
+                subject.project.students = self.project.students
+                self.devoirs.append(
+                    Devoir(
+                        subject.project,
+                        os.path.basename(subject.path),
+                        subject.advice,
+                        subject.advice_file,
+                        origin(subject),
+                        max(d.rank for d in self._slots()) + 1,
+                        self._token_of(subject.project),
+                    )
+                )
+            # Un corrigé arrivé après coup rejoint le sujet déjà chargé qui l'attendait.
+            used = {id(s.advice) for s in found.subjects if s.advice is not None}
+            late = 0
+            for path, advice in advices:
+                if id(advice) in used:
+                    continue
+                for project in self._projects():
+                    if self._advice_of(project) is None and feedback.advice_mismatch(advice, project) is None:
+                        self._set_advice(project, advice, os.path.basename(path))
+                        late += 1
+                        break
+            self._feedback_cache = None
+            digests = set()
+            for copy in self.copies:
+                with open(copy.path, "rb") as stream:
+                    digests.add(hashlib.sha256(stream.read()).hexdigest())
+            added = 0
+            for path in scans:
+                with open(path, "rb") as stream:
+                    data = stream.read()
+                if hashlib.sha256(data).hexdigest() in digests:
+                    continue
+                digests.add(hashlib.sha256(data).hexdigest())
+                # Le scan appartient au sujet rangé le plus près de lui (son dossier de devoir).
+                owner = max(
+                    (subj for subj in found.subjects if os.path.dirname(path).startswith(os.path.dirname(subj.path))),
+                    key=lambda subj: len(os.path.dirname(subj.path)),
+                    default=found.subjects[0] if len(found.subjects) == 1 else None,
+                )
+                self.add_copy(os.path.basename(path), data).project = owner.project if owner else None
+                added += 1
+            if replace:
+                self.correction_revision += 1
+                self.saved_correction_revision = self.correction_revision
+            return {
+                "replaced": replace,
+                "projects": [os.path.basename(subj.path) for subj in taken],
+                "already": skipped,
+                "copies": added,
+                "advices": sum(1 for subj in taken if subj.advice is not None) + late,
+                "subjects": self.devoirs_state(),
+            }
+
+    # ------------------------------------------------------------------
     # Scodoc
     # ------------------------------------------------------------------
     def load_students(self, path: str) -> tuple[int, int]:
@@ -551,7 +1005,8 @@ class Session:
     def apply_students(self, students: dict) -> tuple[int, int]:
         """Associe nom, prénom et EID aux pages corrigées. Renvoie (étudiants, copies identifiées)."""
         with self.lock:
-            self.project.students = students
+            for project in self._projects():
+                project.students = students
             matched = 0
             for marked in self.pages:
                 page = marked.page
@@ -578,11 +1033,42 @@ class Session:
         with open(path_out, "rb") as f:
             return count, f.read()
 
+    def export_results(self, min0: bool) -> tuple[str, bytes]:
+        """Classeur Excel des résultats (notes, réponses question par question, corrigé).
+
+        Avec plusieurs sujets : feuille Notes commune et un onglet de réponses par sujet.
+        """
+        with self.lock:
+            if not self.pages:
+                raise ValueError("Aucune copie corrigée à exporter : corrigez d'abord.")
+            if self.devoirs:
+                subjects = [(p.title, p.project, p.pages) for p in self._packets() if p.pages]
+                return "resultats_promo.xlsx", results_export.export_promo(subjects, min0=min0)
+            data = results_export.export_results(self.project, [m.page for m in self.pages], min0=min0)
+            stem = os.path.splitext(os.path.basename(self.project_path or ""))[0] or getattr(
+                self.project.settings, "evaluation_short", ""
+            )
+        return f"resultats_{_safe_name(stem)}.xlsx" if stem else "resultats.xlsx", data
+
     # ------------------------------------------------------------------
     # Visionneuse : n° étudiant, alignement manuel, images
     # ------------------------------------------------------------------
+    @staticmethod
+    def _normal_student_id(text: str) -> str:
+        """N° étudiant tel que la table le range : « p » et 7 chiffres.
+
+        Accepte « P1234567 », « 1234567 », « p 123 4567 » et le NIP à 8 chiffres de ScoDoc
+        (son premier chiffre est remplacé par « p », comme à la lecture de la table).
+        """
+        compact = "".join(text.split()).lower()
+        if compact.isdigit() and len(compact) == 8:
+            return "p" + compact[1:]
+        if compact.isdigit() and len(compact) == 7:
+            return "p" + compact
+        return compact
+
     def set_student_id(self, index: int, student_id: str) -> None:
-        student_id = student_id.strip()
+        student_id = self._normal_student_id(student_id)
         if not student_id:
             raise ValueError("N° étudiant vide.")
         with self.lock:
@@ -599,25 +1085,93 @@ class Session:
                 page.student_name = None
                 page.student_firstname = None
                 page.student_email = None
-            score = score_page(self.project, page.marks, variant_id=page.variant_id, student_id=page.student_id)
+            project = self._project_of(self.pages[index])
+            score = score_page(project, page.marks, variant_id=page.variant_id, student_id=page.student_id)
             page.value, page.total, page.complete = score.value, score.total, score.complete
             self.notes = self._collect_notes()
 
     def set_variant(self, index: int, variant_id: str | int) -> None:
-        variant_id = str(variant_id).strip()
-        if not variant_id:
+        """Corrige la page avec une variante saisie : « 3416 », ou « 2:3416 » pour le sujet n° 2."""
+        text = str(variant_id).strip()
+        if not text:
             raise ValueError("Variante vide.")
+        number, _, last = text.rpartition(":")
         try:
-            vid = int(variant_id)
+            vid = int(last)
+            wanted = int(number) if number else None
         except ValueError:
-            vid = -1
+            vid, wanted = -1, None
+        with self.lock:
+            marked = self.pages[index]
+            page = marked.page
+            projects = self._projects()
+            if wanted is not None and not 1 <= wanted <= len(projects):
+                raise ValueError(f"Sujet inconnu : {wanted} (de 1 à {len(projects)}).")
+            holders = [(n, p) for n, p in enumerate(projects, 1) if p.variants.variant(vid) is not None]
+            if wanted is not None:
+                holders = [(n, p) for n, p in holders if n == wanted]
+            if not holders:
+                raise ValueError(f"Variante inconnue : {variant_id}")
+            if len(holders) > 1:
+                # Le sujet actuel de la page, puis celui du devoir d'où vient son fichier, départagent.
+                copy = next((c for c in self.copies if c.path == page.copy_path), None)
+                for favourite in (marked.project, copy.project if copy else None):
+                    if any(p is favourite for _n, p in holders):
+                        holders = [(n, p) for n, p in holders if p is favourite]
+                        break
+            if len(holders) > 1:
+                numbers = ", ".join(f"{n}:{vid}" for n, _p in holders)
+                raise ValueError(f"Plusieurs sujets portent la variante {vid} : précisez le sujet ({numbers}).")
+            project = holders[0][1]
+            if not scanner.correct_with_variant(page, project, vid, clair=self.clair):
+                raise ValueError("Correction impossible : page non alignée.")
+            marked.project = project
+            self.notes = self._collect_notes()
+
+    # ------------------------------------------------------------------
+    # Cases corrigées à la souris : le choix du correcteur remplace la détection
+    # ------------------------------------------------------------------
+    def _rescore(self, page: scanner.ScannedPage) -> None:
+        project = self._project_for(page)
+        score = score_page(project, page.marks, variant_id=page.variant_id, student_id=page.student_id)
+        page.value, page.total, page.complete = score.value, score.total, score.complete
+        self.notes = self._collect_notes()
+
+    def page_boxes(self, index: int) -> dict[str, Any]:
+        """Cases de la page, en pixels de l'image corrigée, pour le mode clic de la visionneuse."""
         with self.lock:
             page = self.pages[index].page
-            if self.project.variants.variant(vid) is None:
-                raise ValueError(f"Variante inconnue : {variant_id}")
-            if not scanner.correct_with_variant(page, self.project, vid, clair=self.clair):
-                raise ValueError("Correction impossible : page non alignée.")
-            self.notes = self._collect_notes()
+            width, height = scanner.upright_image(page).size if page.img is not None else (0, 0)
+            return {"width": width, "height": height, "boxes": scanner.box_positions(page)}
+
+    def toggle_box(self, index: int, e: int, q: int, c: int, joker: bool = False) -> bool:
+        """Coche ou décoche une case de la copie à la place de la détection ; la note est recalculée."""
+        with self.lock:
+            page = self.pages[index].page
+            if page.matrix_inv is None or page.variant_id is None:
+                raise ValueError("Page non corrigée : alignez-la ou choisissez sa variante d'abord.")
+            mark = next(
+                (
+                    m
+                    for m in page.marks
+                    if scanner.is_box(m) and (m["e"], m["q"], m["c"]) == (e, q, c) and bool(m.get("j")) == joker
+                ),
+                None,
+            )
+            if mark is None:
+                raise ValueError("Case introuvable sur cette page.")
+            checked = scanner.toggle_mark(mark)
+            self._rescore(page)
+            return checked
+
+    def reset_boxes(self, index: int) -> int:
+        """Rend les cases de la page à la détection automatique."""
+        with self.lock:
+            page = self.pages[index].page
+            count = scanner.reset_forced_marks(page)
+            if count:
+                self._rescore(page)
+            return count
 
     def set_malus(self, index: int, malus: float) -> None:
         with self.lock:
@@ -628,8 +1182,15 @@ class Session:
 
     def manual_align(self, index: int, points: list[tuple[float, float]]) -> bool:
         with self.lock:
-            page = self.pages[index].page
-            ok = scanner.correct_with_manual_align(page, self.project, points, clair=self.clair)
+            marked = self.pages[index]
+            page = marked.page
+            first = self._project_of(marked)
+            ok = False
+            for project in [first, *(p for p in self._projects() if p is not first)]:
+                ok = scanner.correct_with_manual_align(page, project, points, clair=self.clair)
+                if ok:
+                    marked.project = project
+                    break
             if ok:
                 page.manual_marks = list(points)  # type: ignore[attr-defined]
                 self.notes = self._collect_notes()
@@ -639,43 +1200,49 @@ class Session:
     # Questions à réponse libre : points saisis par le correcteur
     # ------------------------------------------------------------------
     def manual_grading(self) -> list[dict[str, Any]]:
-        """Questions à réponse libre avec, pour chacune, les copies où le cadre a été repéré."""
+        """Questions à réponse libre de chaque sujet avec les copies où le cadre a été repéré."""
         with self.lock:
             questions = []
-            for e, q, exercise, question in manual_grading.open_questions(self.project):
-                rows = []
-                for index, marked in enumerate(self.pages):
-                    mark = manual_grading.answer_mark(marked.page, e, q)
-                    if mark is None:
-                        continue
-                    info = self.page_info(index)
-                    rows.append(
+            several = bool(self.devoirs)
+            for number, (project, title) in enumerate(zip(self._projects(), self._titles(), strict=True), 1):
+                for e, q, exercise, question in manual_grading.open_questions(project):
+                    rows = []
+                    for index, marked in enumerate(self.pages):
+                        if self._project_of(marked) is not project:
+                            continue
+                        mark = manual_grading.answer_mark(marked.page, e, q)
+                        if mark is None:
+                            continue
+                        info = self.page_info(index)
+                        rows.append(
+                            {
+                                "index": index,
+                                "student": info["student"],
+                                "file": info["file"],
+                                "value": mark.get("value"),
+                            }
+                        )
+                    questions.append(
                         {
-                            "index": index,
-                            "student": info["student"],
-                            "file": info["file"],
-                            "value": mark.get("value"),
+                            "subject_number": number,
+                            "subject": title if several else "",
+                            "e": e,
+                            "q": q,
+                            "exercise": exercise.name,
+                            "name": question.name,
+                            "gain": float(question.gain),
+                            "expected": question.expected,
+                            "grading_notes": question.grading_notes,
+                            "remaining": sum(1 for row in rows if row["value"] is None),
+                            "rows": rows,
                         }
                     )
-                questions.append(
-                    {
-                        "e": e,
-                        "q": q,
-                        "exercise": exercise.name,
-                        "name": question.name,
-                        "gain": float(question.gain),
-                        "expected": question.expected,
-                        "grading_notes": question.grading_notes,
-                        "remaining": sum(1 for row in rows if row["value"] is None),
-                        "rows": rows,
-                    }
-                )
             return questions
 
     def manual_image(self, index: int, e: int, q: int) -> bytes:
         """PNG du cadre de réponse découpé dans le scan."""
         with self.lock:
-            manual_grading.manual_question(self.project, e, q)
+            manual_grading.manual_question(self._project_of(self.pages[index]), e, q)
             crop = manual_grading.crop_answer(self.pages[index].page, e, q)
         buf = io.BytesIO()
         crop.save(buf, format="PNG")
@@ -684,7 +1251,8 @@ class Session:
     def set_manual_value(self, index: int, e: int, q: int, value: Any) -> None:
         """Points d'une réponse libre (None efface la saisie), bornés par le gain de la question."""
         with self.lock:
-            manual_grading.set_answer_value(self.project, self.pages[index].page, e, q, value)
+            marked = self.pages[index]
+            manual_grading.set_answer_value(self._project_of(marked), marked.page, e, q, value)
             self.notes = self._collect_notes()
             self.correction_revision += 1
 
@@ -746,6 +1314,20 @@ class Session:
                             "clair": self.clair,
                             "checked": {copy.name: copy.checked for copy in self.copies},
                             "restored_files": sorted({marked.file_name for marked in self.pages}),
+                            "advice_name": self.advice_name,
+                            "project_file": self.project_file,
+                            "project_origin": self.project_origin,
+                            "project_rank": self.project_rank,
+                            "devoirs": [
+                                {"file": d.file, "advice_name": d.advice_name, "origin": d.origin, "rank": d.rank}
+                                for d in self.devoirs
+                            ],
+                            # Rang du sujet de chaque fichier de copies (devoir d'origine).
+                            "copy_subjects": {
+                                copy.name: next(d.rank for d in self._slots() if d.project is copy.project)
+                                for copy in self.copies
+                                if any(d.project is copy.project for d in self._slots())
+                            },
                         }
                     ),
                 )
@@ -755,6 +1337,12 @@ class Session:
                     zf.write(os.path.join(images, name), f"correction_images/{name}")
                 for copy in self.copies:
                     zf.write(copy.path, f"copies/{copy.name}")
+                if self.advice is not None:
+                    zf.writestr("corrige_explique.pdf", self.advice.pdf)
+                for n, devoir in enumerate(self.devoirs):
+                    zf.writestr(f"devoirs/{n}/project.json", project_mod.project_to_json(devoir.project))
+                    if devoir.advice is not None:
+                        zf.writestr(f"devoirs/{n}/corrige_explique.pdf", devoir.advice.pdf)
         shutil.rmtree(tmp, ignore_errors=True)
         return buf.getvalue()
 
@@ -792,8 +1380,37 @@ class Session:
                 self.load_project(project_path)
                 self.project_path = None
             self.clair = clair
+            self.clear_advice()
+            advice_path = os.path.join(folder, "corrige_explique.pdf")
+            if os.path.exists(advice_path):
+                with open(advice_path, "rb") as stream:
+                    self.advice = feedback.load_advice(stream.read())
+                self.advice_name = str(meta.get("advice_name") or "corrige_explique.pdf")
+            self.project_file = str(meta.get("project_file") or "")
+            self.project_origin = str(meta.get("project_origin") or "")
+            self.project_rank = int(meta.get("project_rank") or 0)
+            self.devoirs = []
+            for n, entry in enumerate(meta.get("devoirs", [])):
+                with open(os.path.join(folder, "devoirs", str(n), "project.json"), encoding="utf-8") as stream:
+                    devoir = Devoir(project_mod.load_project(json.load(stream)), str(entry.get("file") or ""))
+                devoir.origin = str(entry.get("origin") or "")
+                devoir.rank = int(entry.get("rank") or n + 1)
+                devoir.saved_token = self._token_of(devoir.project)
+                devoir.project.students = self.project.students
+                advice_path = os.path.join(folder, "devoirs", str(n), "corrige_explique.pdf")
+                if os.path.exists(advice_path):
+                    with open(advice_path, "rb") as stream:
+                        devoir.advice = feedback.load_advice(stream.read())
+                    devoir.advice_name = str(entry.get("advice_name") or "corrige_explique.pdf")
+                self.devoirs.append(devoir)
+            by_rank = {d.rank: d.project for d in self._slots()}
             self.copies = [
-                CopyFile(path=os.path.join(copies_dir, n), name=n, checked=bool(meta.get("checked", {}).get(n, False)))
+                CopyFile(
+                    path=os.path.join(copies_dir, n),
+                    name=n,
+                    checked=bool(meta.get("checked", {}).get(n, False)),
+                    project=by_rank.get(meta.get("copy_subjects", {}).get(n)),
+                )
                 for n in names
             ]
         restored_files = set(meta["restored_files"]) if "restored_files" in meta else None
@@ -816,7 +1433,15 @@ class Session:
                     copy.n_ok += 1
                     n_ok += 1
                     with self.lock:
-                        self.pages.append(MarkedPage(page=page, file_name=copy.name, restored=True))
+                        # La variante restaurée dit de quel sujet est la page ; le devoir d'où vient
+                        # le fichier départage deux sujets qui la portent tous les deux.
+                        holders = [
+                            p
+                            for p in self._projects()
+                            if page.variant_id is not None and p.variants.variant(page.variant_id) is not None
+                        ]
+                        owner = next((p for p in holders if p is copy.project), holders[0] if holders else None)
+                        self.pages.append(MarkedPage(page=page, file_name=copy.name, restored=True, project=owner))
                 else:
                     copy.n_err += 1
                     n_err += 1

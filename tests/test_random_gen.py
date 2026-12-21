@@ -76,3 +76,31 @@ def test_insert_questions_structure():
         assert q["check"] is True
         assert len(q["choices"]) == 4
         assert q["name"] == "FQ"
+
+
+def test_shuffle_index_reproductible_et_dans_les_bornes():
+    for seed in (0, 7, 408, 588, 4095):
+        for length in range(1, 9):
+            i = rg.shuffle_index(seed, 3, 0, 5, length=length)
+            assert 0 <= i < length
+            assert i == rg.shuffle_index(seed, 3, 0, 5, length=length)
+    assert rg.shuffle_index(12, 1, length=0) == 0
+
+
+def _ordre(seed, *keys, n=4):
+    restants, ordre = list("ABCD"[:n]), ""
+    while restants:
+        ordre += restants.pop(rg.shuffle_index(seed, *keys, length=len(restants)))
+    return ordre
+
+
+def test_shuffle_index_varie_selon_la_question_et_la_variante():
+    """Contrairement à seed % longueur, l'ordre change d'une question à l'autre
+    et deux variantes de mêmes restes (588 et 408) n'ont pas le même ordre."""
+    for seed in (232, 408, 588, 680):
+        ordres = {_ordre(seed, 3, 0, q) for q in range(38)}
+        assert len(ordres) >= 12  # 24 ordres possibles
+    assert [_ordre(588, 3, 0, q) for q in range(38)] != [_ordre(408, 3, 0, q) for q in range(38)]
+    # sur beaucoup de questions, chaque lettre arrive en tête à peu près une fois sur quatre
+    tetes = [_ordre(s, 3, e, q)[0] for s in range(20) for e in range(5) for q in range(8)]
+    assert all(150 < tetes.count(lettre) < 250 for lettre in "ABCD")

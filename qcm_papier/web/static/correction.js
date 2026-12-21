@@ -105,10 +105,13 @@
     $("#result-count").textContent = `${visible.length} / ${state.results.length} page(s)`;
     $("#btn-next-issue").disabled = window.QCMReview.nextIssue(state.results, current) === null;
     if (!visible.some((row) => row.index === current)) current = visible[0]?.index ?? -1;
+    // Colonne Sujet : seulement quand plusieurs devoirs sont chargés.
+    $("#results").classList.toggle("multi", state.results.some((r) => r.subject));
     const body = $("#results tbody");
     body.replaceChildren(...sortedResults().map((r) => {
       const row = el("tr", { onclick: () => showPage(r.index), ondblclick: () => openViewer(r.index) },
         el("td", {}, r.file),
+        el("td", { class: "col-subject" }, r.subject || ""),
         el("td", {}, r.variant ?? ""),
         el("td", {}, r.student),
         el("td", {}, r.note === null ? "" : r.note.toFixed(2)),
@@ -143,6 +146,7 @@
     const img = $("#page-preview");
     img.src = imageUrl(index);
     img.hidden = false;
+    document.dispatchEvent(new CustomEvent("qcm:page-shown", { detail: { index } }));
     document.querySelectorAll("#results tbody tr").forEach((tr, i) => {
       tr.classList.toggle("selected", sortedResults()[i].index === index);
     });
@@ -316,16 +320,54 @@
       `${recap.failed} échec(s), ${recap.unknown} étudiant(s) non identifié(s), ` +
       `${recap.incomplete} page(s) incomplète(s), ${recap.negative} note(s) négative(s), ` +
       `${recap.duplicates} numéro(s) étudiant en doublon. ` +
-      "Seules les notes correspondant à une ligne du tableur seront exportées ; pour un doublon, la première note est conservée.";
+      (exportTarget() === "scodoc"
+        ? "Seules les notes correspondant à une ligne du tableur seront exportées ; pour un doublon, la première note est conservée."
+        : exportTarget().startsWith("pdf")
+          ? "Le PDF reprend toutes les copies lues ; une copie non identifiée y figure sous son n° étudiant, ou sans nom."
+          : "Toutes les copies sont exportées ; les anomalies sont signalées dans la colonne Remarque.");
     $("#export-review-label").hidden = !(recap.review || recap.duplicates);
     return Boolean(recap.review || recap.duplicates);
   }
+  const exportTarget = () => document.querySelector('input[name="export-target"]:checked').value;
+  document.querySelectorAll('input[name="export-target"]').forEach((radio) => radio.addEventListener("change", () => {
+    showExportTarget();
+    $("#export-status").textContent = "";
+    exportSummary();
+  }));
+  // Documents PDF : ce que chacun contient, et l'adresse qui le produit.
+  const PDF_EXPORTS = {
+    "pdf-report": ["/api/feedback/report.pdf", "dossier_correction.pdf", true,
+      "Un seul PDF, avec des signets. Pour chaque sujet : les statistiques des réponses (part de réponses justes, part de chaque proposition, répartition des notes), le sujet corrigé, puis la copie de chaque étudiant suivie de ses erreurs expliquées."],
+    "pdf-stats": ["/api/feedback/statistics.pdf", "statistiques.pdf", false,
+      "Pour chaque sujet : notes (moyenne, médiane, répartition), puis pour chaque question la part de réponses justes, en partie justes, fausses et vides, et la part de chaque proposition."],
+    "pdf-copies": ["/api/feedback/copies.pdf", "copies_commentees.pdf", true,
+      "La copie scannée de chaque étudiant, suivie de ses réponses question par question et, avec le corrigé expliqué, de l'énoncé corrigé et de son explication."],
+  };
+  function showExportTarget() {
+    const target = exportTarget();
+    const pdf = PDF_EXPORTS[target];
+    $("#export-scodoc").hidden = target !== "scodoc";
+    $("#export-excel").hidden = target !== "excel";
+    $("#export-pdf").hidden = !pdf;
+    $("#export-min0-label").hidden = Boolean(pdf);
+    if (target === "scodoc") loadScodocImages($("#dlg-export"));
+    if (!pdf) return;
+    $("#export-pdf-text").textContent = pdf[3];
+    $("#export-pdf-options").hidden = !pdf[2];
+    guard(async () => {
+      const feedback = await api("GET", "/api/feedback");
+      const missing = feedback.subjects.filter((s) => !s.advice).map((s) => s.name);
+      $("#export-pdf-advice").textContent = !missing.length ? "Corrigé expliqué chargé pour chaque sujet."
+        : `Sans corrigé expliqué pour ${feedback.subjects.length > 1 ? missing.join(", ") : "ce sujet"} : les copies donnent seulement la réponse de l'étudiant et la bonne réponse (« Copies commentées et statistiques… » pour le charger).`;
+    });
+  }
+
   $("#btn-export").addEventListener("click", () => guard(async () => {
     await refresh();
-    if (!state.notes || state.job.running) {
-      toast("Aucune note disponible, ou correction encore en cours.", true); return;
+    if (!state.results.length || state.job.running) {
+      toast("Aucune copie corrigée, ou correction encore en cours.", true); return;
     }
-    loadScodocImages($("#dlg-export"));
+    showExportTarget();
     $("#export-status").textContent = "";
     $("#export-reviewed").checked = false;
     reviewedResults = JSON.stringify(state.results);
@@ -345,6 +387,32 @@
     }
     if (exportSummary() && !$("#export-reviewed").checked) {
       status.textContent = "Vérifiez les anomalies puis cochez la confirmation."; return;
+    }
+    const pdf = PDF_EXPORTS[exportTarget()];
+    if (pdf) {
+      status.className = "status";
+      status.textContent = "Préparation du PDF…";
+      const query = pdf[2] ? `?scope=${$("#export-scope").value}&marks=${$("#export-marks").checked}` : "";
+      const response = await fetch(pdf[0] + query);
+      if (!response.ok) throw new Error((await response.json()).detail);
+      if (!(await window.QCMSave.deliver(response, pdf[1]))) { status.textContent = ""; return; }
+      status.className = "status ok";
+      status.textContent = "PDF enregistré.";
+      return;
+    }
+    if (exportTarget() === "excel") {
+      const min0 = $("#export-min0").checked;
+      const response = await fetch(`/api/results/export?min0=${min0}`);
+      if (!response.ok) throw new Error((await response.json()).detail);
+      if (!(await window.QCMSave.deliver(response, "resultats.xlsx"))) return;
+      status.className = "status ok";
+      status.textContent = `${state.results.length} copie(s) exportée(s) dans le fichier Excel des résultats.`;
+      return;
+    }
+    if (!state.notes) {
+      status.className = "status error";
+      status.textContent = "Aucune note rattachée à un étudiant : chargez d'abord la liste ScoDoc.";
+      return;
     }
     const file = $("#input-export").files[0];
     if (!file) {
@@ -382,7 +450,9 @@
   // -------------------------------------------------------------------------
   // Visionneuse : zoom, n° étudiant, alignement manuel
   // -------------------------------------------------------------------------
-  const viewer = { index: -1, zoom: 1, aligning: false, points: [] };
+  // boxing : mode « corriger les cases à la souris » ; boxes : cases de la page en
+  // pixels de l'image corrigée ; hover : case sous le pointeur.
+  const viewer = { index: -1, zoom: 1, aligning: false, points: [], boxing: false, boxes: [], hover: null, aligned: false };
   const vImg = $("#viewer-img");
   const canvas = $("#viewer-canvas");
 
@@ -407,6 +477,14 @@
   function drawPoints() {
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (viewer.boxing && viewer.hover) {
+      const { x, y, r } = viewer.hover;
+      ctx.strokeStyle = "rgba(190,0,190,0.9)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x * viewer.zoom, y * viewer.zoom, (r * 1.6 + 3) * viewer.zoom, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
     if (!viewer.aligning) return;
     ctx.font = "14px system-ui, sans-serif";
     viewer.points.forEach(([x, y], i) => {
@@ -443,6 +521,11 @@
     $("#viewer-stage").classList.remove("aligning");
     alignLabel();
     const info = await api("GET", `/api/pages/${index}`);
+    viewer.aligned = info.aligned && info.variant !== null;
+    viewer.forced = info.forced || 0;
+    viewer.boxes = viewer.aligned ? (await api("GET", `/api/pages/${index}/boxes`)).boxes : [];
+    viewer.hover = null;
+    boxesLabel();
     $("#v-index").textContent = `Copie ${index + 1} / ${state.results.length}`;
     $("#v-variant").textContent = `Variante : ${info.variant ?? "—"}`;
     $("#v-student").textContent = info.failed && info.note === null ? `⚠ ${info.status}` : `Étudiant : ${info.student_id || "—"} ${info.student !== info.student_id ? info.student : ""}`;
@@ -483,8 +566,14 @@
   $("#v-next").addEventListener("click", () => guard(async () => { await loadViewer(adjacent(viewer.index, 1)); showPage(viewer.index); }));
   // Code-barres illisible : la variante saisie relit les cases, le n° étudiant et la note.
   $("#v-apply-student").addEventListener("click", () => guard(async () => {
-    await api("POST", `/api/pages/${viewer.index}/student`, { student_id: $("#v-student-id").value });
+    const info = await api("POST", `/api/pages/${viewer.index}/student`, { student_id: $("#v-student-id").value });
     await afterPageChange(viewer.index);
+    // Numéro enregistré mais inconnu de la table : la copie reste « non identifiée » à l'export.
+    if (info.students && !info.identified) {
+      toast(`Le n° ${info.student_id} n'est pas dans la table étudiants (${info.students} étudiants) : la copie reste non identifiée. Vérifiez le numéro.`, true);
+    } else if (!info.students) {
+      toast(`N° ${info.student_id} enregistré. Table étudiants non chargée : le nom viendra avec la levée d'anonymat.`);
+    }
   }));
   $("#v-apply-variant").addEventListener("click", () => guard(async () => {
     await api("POST", `/api/pages/${viewer.index}/variant`, { variant_id: $("#v-variant-id").value });
@@ -495,7 +584,77 @@
     await afterPageChange(viewer.index);
   }));
 
+  // -------------------------------------------------------------------------
+  // Cases corrigées à la souris : le clic remplace ce que le scan a détecté
+  // -------------------------------------------------------------------------
+  function boxesLabel(text = "", cls = "status") {
+    const label = $("#v-boxes-label");
+    label.className = cls;
+    const forced = viewer.forced ? ` ${viewer.forced} case(s) corrigée(s) sur cette page.` : "";
+    if (text) label.textContent = text;
+    else if (!viewer.boxing) label.textContent = forced.trim();
+    else if (!viewer.aligned) label.textContent = "Page non corrigée : faites d'abord l'alignement manuel ou donnez la variante.";
+    else label.textContent = "Cliquez une case pour la cocher ou la décocher. Croix violette : coche ajoutée ; cercle barré : coche retirée." + forced;
+    $("#v-boxes-reset").disabled = !viewer.forced;
+  }
+
+  function setBoxing(on) {
+    viewer.boxing = on;
+    viewer.hover = null;
+    $("#v-boxes").setAttribute("aria-pressed", String(on));
+    $("#viewer-stage").classList.toggle("boxes", on);
+    canvas.classList.remove("over-box");
+    boxesLabel();
+    drawPoints();
+  }
+
+  // Case la plus proche du pointeur, dans un rayon un peu plus large que la case.
+  function boxAt(ev) {
+    const x = ev.offsetX / viewer.zoom;
+    const y = ev.offsetY / viewer.zoom;
+    let best = null;
+    let bestDistance = Infinity;
+    for (const box of viewer.boxes) {
+      const distance = Math.hypot(box.x - x, box.y - y);
+      if (distance <= box.r * 1.6 + 3 && distance < bestDistance) { best = box; bestDistance = distance; }
+    }
+    return best;
+  }
+
+  $("#v-boxes").addEventListener("click", () => {
+    if (viewer.aligning) $("#v-align").click();
+    setBoxing(!viewer.boxing);
+  });
+  $("#v-boxes-reset").addEventListener("click", () => guard(async () => {
+    const result = await api("POST", `/api/pages/${viewer.index}/boxes/reset`);
+    await afterPageChange(viewer.index);
+    toast(`${result.reset} case(s) rendue(s) à la détection automatique.`);
+  }));
+  canvas.addEventListener("mousemove", (ev) => {
+    if (!viewer.boxing) return;
+    const box = boxAt(ev);
+    if (box === viewer.hover) return;
+    viewer.hover = box;
+    canvas.classList.toggle("over-box", Boolean(box));
+    drawPoints();
+  });
+  canvas.addEventListener("mouseleave", () => {
+    if (!viewer.hover) return;
+    viewer.hover = null;
+    drawPoints();
+  });
+  canvas.addEventListener("click", (ev) => guard(async () => {
+    if (!viewer.boxing || viewer.aligning) return;
+    const box = boxAt(ev);
+    if (!box) return;
+    const result = await api("POST", `/api/pages/${viewer.index}/boxes`, { e: box.e, q: box.q, c: box.c, joker: box.joker });
+    await afterPageChange(viewer.index);
+    const note = result.note === null ? "—" : result.note.toFixed(2);
+    boxesLabel(`Case ${result.checked ? "cochée" : "décochée"} — note ${note}.`, "status ok");
+  }));
+
   $("#v-align").addEventListener("click", () => {
+    if (viewer.boxing) setBoxing(false);
     viewer.aligning = !viewer.aligning;
     viewer.points = [];
     $("#v-align").setAttribute("aria-pressed", String(viewer.aligning));

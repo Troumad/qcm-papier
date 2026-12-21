@@ -7,6 +7,16 @@
   const { $, api, guard, el, showTab } = window.QCM;
   const dialog = $("#dlg-mail");
   let target = null; // index de page pour un envoi individuel, sinon null
+
+  // Sans note, pas de décompte ; la copie commentée seule a une étendue à choisir.
+  function syncOptions() {
+    const marks = $("#mail-marks").checked;
+    $("#mail-breakdown").disabled = !marks;
+    if (!marks) $("#mail-breakdown").checked = false;
+    $("#mail-scope-label").hidden = !$("#mail-commented").checked;
+  }
+  $("#mail-marks").addEventListener("change", syncOptions);
+  $("#mail-commented").addEventListener("change", syncOptions);
   let pollTimer = null;
   let running = false;
 
@@ -60,6 +70,12 @@
     if (index === null && !state.total) {
       throw new Error("Aucune adresse : chargez la table étudiants (levée d'anonymat) puis corrigez.");
     }
+    const shared = window.QCMFeedback ? window.QCMFeedback.options() : { scope: "errors", marks: true };
+    $("#mail-commented").checked = Boolean(state.advice);
+    $("#mail-scope").value = shared.scope;
+    $("#mail-marks").checked = shared.marks;
+    $("#mail-breakdown").checked = $("#mail-marks").checked;
+    syncOptions();
     $("#mail-title").textContent = page
       ? `Envoyer la copie de ${page.student || page.email || "l'étudiant non identifié"}`
       : "Envoyer les copies par mail";
@@ -67,7 +83,7 @@
       ? `Copie : ${page.file}${page.note === null ? "" : ` — note ${page.note}/${page.total}`}`
       : `${state.recipients} destinataire(s), ${state.pages} copie(s) corrigée(s). `
         + (state.already ? `${state.already} étudiant(s) ont déjà reçu leur copie (mémorisés dans le projet). ` : "")
-        + "Chaque étudiant reçoit un mail individuel avec ses copies (PNG) en pièces jointes.";
+        + "Chaque étudiant reçoit un mail individuel avec sa copie en pièce jointe (image, ou copie commentée en PDF).";
     const account = state.account;
     const accountLine = $("#mail-account");
     accountLine.replaceChildren();
@@ -109,6 +125,9 @@
       include_breakdown: $("#mail-breakdown").checked,
       selftest: $("#mail-selftest").checked,
       resend: $("#mail-resend").checked,
+      commented: $("#mail-commented").checked,
+      scope: $("#mail-scope").value,
+      show_marks: $("#mail-marks").checked,
     };
     if (target !== null) Object.assign(body, { index: target, address: $("#mail-address").value });
     $("#mail-failures").replaceChildren();

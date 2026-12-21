@@ -7,8 +7,10 @@
 //! Commande du serveur :
 //! - `QCM_PAPIER_SERVER` : exécutable autonome du serveur (ex. construit avec
 //!   PyInstaller), lancé avec les arguments de `serve` ;
-//! - sinon `QCM_PAPIER_PYTHON` (défaut `python3`, ou `python` sous Windows)
-//!   avec `-m qcm_papier serve`.
+//! - sinon `QCM_PAPIER_PYTHON`, à défaut l'environnement `.venv-tauri` du dépôt
+//!   (créé par `lancer-tauri.sh`), à défaut `python3` (ou `python` sous Windows),
+//!   avec `-m qcm_papier serve`. L'application installée (`lancer-tauri.sh
+//!   --installer`) démarre ainsi par un double-clic, sans variable d'environnement.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -170,6 +172,28 @@ fn free_port() -> u16 {
         .expect("aucun port local disponible")
 }
 
+/// Interpréteur Python : `QCM_PAPIER_PYTHON`, sinon `.venv-tauri` du dépôt dont
+/// l'application a été compilée (chemin fixé à la compilation), sinon `python3`.
+/// Une application lancée depuis le Finder ne reçoit pas les variables du terminal.
+fn python() -> PathBuf {
+    if let Some(python) = std::env::var_os("QCM_PAPIER_PYTHON").filter(|p| !p.is_empty()) {
+        return PathBuf::from(python);
+    }
+    let venv = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".venv-tauri");
+    let candidate = if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    };
+    if candidate.exists() {
+        candidate
+    } else {
+        PathBuf::from(if cfg!(windows) { "python" } else { "python3" })
+    }
+}
+
 fn spawn_server(port: u16, project: Option<&std::path::Path>) -> std::io::Result<Child> {
     let port = port.to_string();
     // --exit-with-parent : le serveur s'arrête même si l'application est tuée
@@ -184,10 +208,7 @@ fn spawn_server(port: u16, project: Option<&std::path::Path>) -> std::io::Result
     let mut command = if let Ok(server) = std::env::var("QCM_PAPIER_SERVER") {
         Command::new(server)
     } else {
-        let default_python = if cfg!(windows) { "python" } else { "python3" };
-        let python =
-            std::env::var("QCM_PAPIER_PYTHON").unwrap_or_else(|_| default_python.to_string());
-        let mut command = Command::new(python);
+        let mut command = Command::new(python());
         command.args(["-m", "qcm_papier"]);
         command
     };

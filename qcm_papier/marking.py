@@ -187,6 +187,11 @@ def _question_score(question: Question, marks: list[dict], e: int, q: int) -> tu
     return value, total, ok
 
 
+def question_score(question: Question, marks: list[dict], e: int, q: int) -> tuple[float, float, bool]:
+    """(points, maximum, cases toutes lues) d'une question, avant le plancher et l'échelle de l'exercice."""
+    return _question_score(question, marks, e, q)
+
+
 def _exercise_score(exercise: Exercise, marks: list[dict], e: int) -> tuple[float, float, bool]:
     """Calcule (value, total, ok) d'un exercice.
 

@@ -207,6 +207,12 @@ def cmd_correct(args: argparse.Namespace) -> int:
             notemax=project.settings.NOTEMAX if hasattr(project.settings, "NOTEMAX") else 20.0,
         )
         print(f"Notes exportées : {count} → {out}")
+    elif args.output and args.output.lower().endswith(".xlsx"):
+        from . import results_export
+
+        with open(args.output, "wb") as f:
+            f.write(results_export.export_results(project, [p for _, p in corrected_pages]))
+        print(f"Résultats exportés (notes, réponses, corrigé) : {len(corrected_pages)} copie(s) → {args.output}")
     elif args.output:
         # Export CSV simple.
         import csv
@@ -363,7 +369,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cor.add_argument("--students", help="Table étudiants Scodoc (XLS/XLSX)")
     p_cor.add_argument("--scodoc-input", help="Feuille de notes Scodoc à remplir")
-    p_cor.add_argument("--output", "-o", help="Fichier de sortie (notes)")
+    p_cor.add_argument(
+        "--output",
+        "-o",
+        help="Fichier de sortie : .xlsx (notes, réponses et corrigé), feuille ScoDoc avec --scodoc-input, sinon CSV",
+    )
     p_cor.add_argument("--dpi", type=int, default=150, help="Résolution de rendu des PDF (défaut 150)")
     p_cor.add_argument("--note-max", type=float, default=20.0, help="Note maximale de l'échelle Scodoc (défaut 20)")
     p_cor.add_argument(

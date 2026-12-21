@@ -8,22 +8,28 @@
 </head>
 <body>
 <header class="topbar">
-  <h1>QCM-Papier</h1>
-  <span id="project-name" class="muted">Nouveau projet</span>
-  <span id="save-status" role="status" class="muted"></span>
+  <div class="logo">
+    <span class="bulles" aria-hidden="true"><i>A</i><i class="pleine">B</i><i>C</i><i>D</i></span>
+    <span class="logo-texte">
+      <h1>QCM-Papier</h1>
+      <span class="projet"><span id="project-name">Nouveau projet</span> <span id="save-status" role="status"></span></span>
+    </span>
+  </div>
   <nav class="tabs" role="tablist">
-    <button data-tab="file" role="tab">Fichier</button>
-    <button data-tab="info" role="tab">Informations</button>
-    <button data-tab="header-footer" role="tab">En-tête et pied de page</button>
-    <button data-tab="structure" role="tab" class="active">Structure</button>
-    <button data-tab="generate" role="tab">Génération</button>
-    <button data-tab="correct" role="tab">Correction</button>
-    <button data-tab="settings" role="tab">Réglages</button>
-    <button data-tab="help" role="tab">Aide</button>
+    <button data-tab="file" role="tab"><span class="bulle" aria-hidden="true"></span>Fichier</button>
+    <button data-tab="info" role="tab"><span class="bulle" aria-hidden="true"></span>Informations</button>
+    <button data-tab="header-footer" role="tab"><span class="bulle" aria-hidden="true"></span>En-tête et pied de page</button>
+    <button data-tab="structure" role="tab" class="active"><span class="bulle" aria-hidden="true"></span>Structure</button>
+    <button data-tab="generate" role="tab"><span class="bulle" aria-hidden="true"></span>Génération</button>
+    <button data-tab="correct" role="tab"><span class="bulle" aria-hidden="true"></span>Correction</button>
+    <button data-tab="settings" role="tab"><span class="bulle" aria-hidden="true"></span>Réglages</button>
+    <button data-tab="help" role="tab"><span class="bulle" aria-hidden="true"></span>Aide</button>
   </nav>
 </header>
 
 <main>
+  <!-- Plusieurs sujets chargés : choix du sujet montré par Informations, En-tête, Structure et Génération -->
+  <nav id="subject-tabs" class="subject-tabs" aria-label="Sujet affiché" hidden></nav>
   <!-- Fichier -->
   <section id="tab-file" class="tab" hidden>
     <h2>Fichier</h2>
@@ -36,6 +42,31 @@
       <input id="input-project" type="file" accept=".json,application/json" hidden>
     </div>
     <p id="file-status" class="muted"></p>
+    <h3>Devoirs</h3>
+    <p class="muted">
+      Un devoir est le dossier d'un sujet : son projet (<code>.json</code> avec variantes), son corrigé expliqué
+      (<code>*_corrige_etudiants.pdf</code>) et un dossier <code>scans/</code> avec les copies scannées. QCM Python
+      le prépare pour chaque tirage, dans <code>devoirs/</code>. Le dossier peut contenir plusieurs devoirs (toute
+      une série). Les copies de tous les sujets chargés se corrigent ensemble dans l'onglet Correction : chaque
+      copie est rendue à son sujet par son code-barres.
+    </p>
+    <div class="row wrap">
+      <button id="btn-open-devoir" title="Remplace le projet ouvert : charge le ou les sujets du dossier, leurs copies et leurs corrigés expliqués">Ouvrir un devoir…</button>
+      <button id="btn-add-devoir" title="Ajoute le ou les sujets du dossier à ceux déjà chargés">Ajouter un devoir…</button>
+      <input id="input-devoir" type="file" webkitdirectory multiple hidden>
+      <input id="input-devoir-add" type="file" webkitdirectory multiple hidden>
+    </div>
+    <p id="devoir-status" class="status" role="status"></p>
+    <div class="table-wrap" id="devoirs-wrap" hidden>
+      <table id="devoirs">
+        <thead><tr><th>N°</th><th>Sujet</th><th>Projet</th><th>Variantes</th><th>Corrigé expliqué</th><th>Copies lues</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="devoirs-note" class="muted" hidden>
+      Les onglets Informations, En-tête et pied de page, Structure et Génération ont un sous-onglet par sujet.
+      « Enregistrer » enregistre le sujet affiché ; « Sauvegarder » (onglet Correction) emporte tous les sujets.
+    </p>
   </section>
 
   <!-- Informations -->
@@ -152,8 +183,10 @@
       <button id="btn-add-copies">Charger des copies…</button>
       <button id="btn-run">Lancer la correction</button>
       <button id="btn-students">Table étudiants (Scodoc)…</button>
-      <button id="btn-export">Exporter les notes Scodoc…</button>
+      <button id="btn-export">Exporter les résultats…</button>
       <button id="btn-mail">Envoyer les copies par mail…</button>
+      <button id="btn-feedback" title="Corrigé expliqué de chaque sujet, réglages et aperçu des copies commentées ; les PDF sont aussi dans « Exporter les résultats… »">Copies commentées et statistiques…</button>
+      <button id="btn-add-devoir-correct" title="Ajoute un sujet (projet, copies, corrigé expliqué) à ceux déjà chargés : une seule correction pour toute la promo">Ajouter un devoir…</button>
       <button id="btn-remove">Supprimer…</button>
       <button id="btn-save-state">Sauvegarder…</button>
       <button id="btn-load-state">Recharger…</button>
@@ -180,7 +213,7 @@
     <div class="table-wrap">
       <table id="results">
         <thead><tr>
-          <th data-sort="file">Fichier</th><th data-sort="variant">Variante</th>
+          <th data-sort="file">Fichier</th><th data-sort="subject" class="col-subject">Sujet</th><th data-sort="variant">Variante</th>
           <th data-sort="student">Étudiant</th><th data-sort="note">Note</th><th data-sort="malus">Malus</th><th data-sort="status">Statut</th><th data-sort="mailed">Envoi</th>
         </tr></thead>
         <tbody></tbody>
@@ -191,8 +224,11 @@
       <button id="btn-prev">Précédent</button>
       <button id="btn-next">Suivant</button>
       <button id="btn-enlarge">Agrandir</button>
+      <label class="check"><input type="checkbox" id="feedback-show"> Afficher la copie commentée (erreurs et corrigé)</label>
     </div>
     <div class="preview"><img id="page-preview" alt="Page corrigée" hidden></div>
+    <p id="feedback-preview-status" class="status" hidden></p>
+    <div id="feedback-pages" class="feedback-pages" hidden></div>
 
     <section id="manual-grading" class="manual" hidden aria-labelledby="manual-title">
       <h2 id="manual-title">Questions à réponse libre</h2>
@@ -305,15 +341,51 @@
 
 <!-- Export Scodoc -->
 <dialog id="dlg-export">
-  <h2>Exportation des notes Scodoc</h2>
-  <p>Les fichiers de notes Scodoc peuvent être téléchargés depuis la page de saisie des notes pour l'évaluation :</p>
-  <img class="scodoc" data-src="Scodoc_eval_get1.png" alt="Page de saisie des notes dans Scodoc">
-  <img class="scodoc" data-src="Scodoc_eval_get2.png" alt="Téléchargement de la feuille de notes">
-  <p>Charger le fichier tableur obtenu, puis cliquer sur « Exporter ».</p>
-  <label class="check"><input type="checkbox" id="export-min0"> Monter les notes négatives à 0</label>
-  <input id="input-export" type="file" accept=".xlsx,.xls">
-  <p>Le fichier exporté peut ensuite être chargé dans Scodoc dans l'encadré suivant :</p>
-  <img class="scodoc" data-src="Scodoc_eval_send.png" alt="Envoi du fichier de notes dans Scodoc">
+  <h2>Exportation des résultats</h2>
+  <fieldset class="export-choice">
+    <legend>Exporter vers</legend>
+    <label class="check"><input type="radio" name="export-target" value="excel" checked>
+      Fichier Excel des résultats (par défaut)</label>
+    <label class="check"><input type="radio" name="export-target" value="scodoc">
+      Feuille de notes ScoDoc</label>
+    <label class="check"><input type="radio" name="export-target" value="pdf-report">
+      Dossier complet en PDF : statistiques, sujet corrigé et copies commentées de chaque sujet</label>
+    <label class="check"><input type="radio" name="export-target" value="pdf-stats">
+      Statistiques des réponses en PDF (document enseignant)</label>
+    <label class="check"><input type="radio" name="export-target" value="pdf-copies">
+      Copies commentées en PDF (toutes les copies, un signet par étudiant)</label>
+  </fieldset>
+  <div id="export-excel">
+    <p>Un classeur avec trois feuilles :</p>
+    <ul>
+      <li><strong>Notes</strong> : n° étudiant, nom, prénom, note et remarque (copie non lue, n° illisible, doublon…) ;</li>
+      <li><strong>Réponses</strong> : la variante et, pour chaque question, les lettres cochées sur la copie
+        (« A », « AC », « vide », « A → C » avec la seconde chance), en vert si juste, jaune si en partie,
+        rouge si faux ;</li>
+      <li><strong>Corrigé</strong> : les bonnes lettres de chaque variante.</li>
+    </ul>
+  </div>
+  <div id="export-scodoc" hidden>
+    <p>Les fichiers de notes Scodoc peuvent être téléchargés depuis la page de saisie des notes pour l'évaluation :</p>
+    <img class="scodoc" data-src="Scodoc_eval_get1.png" alt="Page de saisie des notes dans Scodoc">
+    <img class="scodoc" data-src="Scodoc_eval_get2.png" alt="Téléchargement de la feuille de notes">
+    <p>Charger le fichier tableur obtenu, puis cliquer sur « Exporter ».</p>
+    <input id="input-export" type="file" accept=".xlsx,.xls">
+    <p>Le fichier exporté peut ensuite être chargé dans Scodoc dans l'encadré suivant :</p>
+    <img class="scodoc" data-src="Scodoc_eval_send.png" alt="Envoi du fichier de notes dans Scodoc">
+  </div>
+  <div id="export-pdf" hidden>
+    <p id="export-pdf-text"></p>
+    <div id="export-pdf-options">
+      <label>Questions reprises dans les copies commentées <select id="export-scope">
+        <option value="errors">Seulement les erreurs et les questions sans réponse</option>
+        <option value="all">Toutes les questions</option>
+      </select></label>
+      <label class="check"><input type="checkbox" id="export-marks" checked> Indiquer la note et les points sur les copies commentées</label>
+    </div>
+    <p id="export-pdf-advice" class="muted"></p>
+  </div>
+  <label class="check" id="export-min0-label"><input type="checkbox" id="export-min0"> Monter les notes négatives à 0</label>
   <p id="export-summary" class="status"></p>
   <label id="export-review-label" class="check" hidden>
     <input type="checkbox" id="export-reviewed"> J'ai vérifié les anomalies et souhaite exporter les notes disponibles.
@@ -332,6 +404,12 @@
     <label>Objet <input id="mail-subject"></label>
   </div>
   <label class="mail-body">Message <textarea id="mail-body" rows="6"></textarea></label>
+  <label class="check"><input type="checkbox" id="mail-commented"> Joindre la copie commentée en PDF (copie, erreurs et corrigé expliqué) au lieu de l'image de la copie</label>
+  <label id="mail-scope-label">Questions reprises dans la copie commentée <select id="mail-scope">
+      <option value="errors">Seulement les erreurs et les questions sans réponse</option>
+      <option value="all">Toutes les questions</option>
+  </select></label>
+  <label class="check"><input type="checkbox" id="mail-marks" checked> Indiquer la note et les points (à décocher tant que les notes peuvent encore changer)</label>
   <label class="check"><input type="checkbox" id="mail-breakdown" checked> Inclure le décompte des points par question</label>
   <label class="check"><input type="checkbox" id="mail-selftest"> Test : m'envoyer ces mails à moi-même (expéditeur), un par étudiant</label>
   <label class="check" id="mail-resend-label"><input type="checkbox" id="mail-resend"> Renvoyer aussi aux étudiants ayant déjà reçu leur copie</label>
@@ -396,6 +474,40 @@
   </div>
 </dialog>
 
+<!-- Copies commentées et statistiques -->
+<dialog id="dlg-feedback" aria-labelledby="feedback-title">
+  <h2 id="feedback-title">Copies commentées et statistiques</h2>
+  <p class="muted">
+    La copie commentée d'un étudiant réunit sa copie scannée, puis ses réponses question par question avec la bonne
+    réponse. Avec un <strong>corrigé expliqué</strong>, chaque question ratée est reprise avec son énoncé, la bonne
+    réponse et l'explication, et les cases cochées par l'étudiant y sont entourées.
+  </p>
+  <h3>Corrigé expliqué</h3>
+  <p id="feedback-advice" class="status"></p>
+  <ul id="feedback-subjects" class="mail-failures"></ul>
+  <div class="row wrap">
+    <button id="feedback-load" type="button">Charger le corrigé expliqué (PDF)…</button>
+    <button id="feedback-remove" type="button" hidden>Retirer le corrigé</button>
+    <input id="input-advice" type="file" accept=".pdf,application/pdf" hidden>
+  </div>
+  <p class="muted">QCM Python le produit avec chaque tirage : fichier <code>*_corrige_etudiants.pdf</code> (documents enseignant).</p>
+  <h3>Réglages</h3>
+  <label>Questions reprises <select id="feedback-scope">
+      <option value="errors">Seulement les erreurs et les questions sans réponse</option>
+      <option value="all">Toutes les questions</option>
+  </select></label>
+  <label class="check"><input type="checkbox" id="feedback-marks" checked> Indiquer la note et les points (à décocher tant que les notes peuvent encore changer)</label>
+  <h3>Documents</h3>
+  <div class="row wrap">
+    <button id="feedback-class" type="button">Copies commentées de la promo (un seul PDF)…</button>
+    <button id="feedback-one" type="button">Copie commentée affichée…</button>
+    <button id="feedback-stats" type="button">Statistiques des réponses (enseignant)…</button>
+    <button id="feedback-report" type="button">Dossier complet (statistiques, sujet corrigé, copies)…</button>
+  </div>
+  <p id="feedback-status" class="status" role="status"></p>
+  <div class="row end"><button data-close>Fermer</button></div>
+</dialog>
+
 <!-- Page agrandie -->
 <dialog id="dlg-viewer" class="viewer">
   <div class="viewer-main">
@@ -421,7 +533,7 @@
     <hr>
     <label>N° étudiant <input id="v-student-id" maxlength="8" placeholder="p0000000"></label>
     <button id="v-apply-student">Appliquer</button>
-    <label>Variante <input id="v-variant-id" type="number" min="1" placeholder="n° variante"></label>
+    <label>Variante <input id="v-variant-id" inputmode="numeric" placeholder="n° variante" title="Avec plusieurs sujets : « sujet:variante » (par exemple 2:3416) si deux sujets portent la même variante"></label>
     <button id="v-apply-variant">Corriger avec cette variante</button>
     <label>Malus <input id="v-malus" type="number" min="0" step="1" value="0"></label>
     <button id="v-apply-malus">Appliquer le malus</button>
@@ -429,6 +541,10 @@
     <button id="v-align" aria-pressed="false">Alignement manuel</button>
     <p id="v-align-label" class="status"></p>
     <button id="v-align-reset">Reprendre les 5 repères</button>
+    <hr>
+    <button id="v-boxes" aria-pressed="false" title="Cliquer une case de la copie la coche ou la décoche ; la note est recalculée.">Corriger les cases à la souris</button>
+    <p id="v-boxes-label" class="status"></p>
+    <button id="v-boxes-reset">Rétablir la détection automatique</button>
     <hr>
     <div class="row"><button id="v-prev">‹ Précédent</button><button id="v-next">Suivant ›</button></div>
     <button data-close>Fermer</button>
@@ -444,5 +560,7 @@
 <script src="/static/preview.js"></script>
 <script src="/static/settings.js"></script>
 <script src="/static/mail.js"></script>
+<script src="/static/feedback.js"></script>
+<script src="/static/devoirs.js"></script>
 </body>
 </html>
